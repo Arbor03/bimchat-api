@@ -112,10 +112,11 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
      }else if(cmd.op==='issue'){
       const label=clean(cmd.label,24,true).toUpperCase(),purpose=clean(cmd.purpose,140,true)
       check(manage&&item.status==='Reviewed'&&pdf&&cmd.version===pub.version&&cmd.sum===pdf.sum&&item.kind==='Sheet'&&pub.code===item.code)
+      check(pub.stamp===label)
       check(item.reviewedRun===pub.run&&!marks.some(m=>m.version===pub.version&&!m.resolved))
       check(/^[A-Z0-9][A-Z0-9._-]*$/.test(label)&&!issues.some(r=>r.label===label||r.version===pub.version))
       if(batch){model??=item.binding.model;check(item.binding.model===model)}
-      const released={...event('Issued',purpose),at:stamp,packId,label,code:item.code,title:item.title,model:item.binding.model,uid:item.binding.uid,version:pub.version,run:pub.run,reviewer:item.reviewer,entries:pub.entries}
+      const released={...event('Issued',purpose),at:stamp,packId,stamp:pub.stamp,label,code:item.code,title:item.title,model:item.binding.model,uid:item.binding.uid,version:pub.version,run:pub.run,reviewer:item.reviewer,entries:pub.entries}
       item.issues=[...issues,released];item.status='Issued'
       item.history.push(event('Issued '+label+' · v'+pub.version,purpose))
      }else if(cmd.op==='edit'){

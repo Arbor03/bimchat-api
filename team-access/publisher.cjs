@@ -26,7 +26,8 @@ async function publish({db,id,email,can,rows,cmd,store,event}){
  check(folder&&can(folder,'manage'))
  const used=new Set(),plan=[],names=new Set()
  for(const sheet of sheets){
-  const {uid,code,title}=sheet
+  const {uid,code,title,stamp=''}=sheet
+  check(typeof stamp==='string'&&stamp.length<=80&&!/[\x00-\x1f]/.test(stamp))
   check(valid(code,80)&&valid(title,220)&&valid(uid,128)&&/^[a-f0-9-]{32,128}$/i.test(uid))
   check(!used.has(uid)&&!names.has(code.toUpperCase()))
   used.add(uid);names.add(code.toUpperCase())
@@ -35,7 +36,7 @@ async function publish({db,id,email,can,rows,cmd,store,event}){
   check(!byCode||byCode===byUid||(!byCode.binding&&!byUid))
   const r=byUid||byCode
   if(r)check(r.kind==='Sheet'&&r.folder===folder&&['Planned','In progress','Changes requested'].includes(r.status))
-  plan.push({uid,code,title,target:r?.id||null,revision:r?.revision||0,registerCode:r?.code||code,registerTitle:r?.title||title,action:byUid?'Update':byCode?'Link':'Create'})
+  plan.push({uid,code,title,stamp,target:r?.id||null,revision:r?.revision||0,registerCode:r?.code||code,registerTitle:r?.title||title,action:byUid?'Update':byCode?'Link':'Create'})
  }
  const preview=hash(JSON.stringify([id,email,model,folder,plan]))
  if(cmd.op==='previewSheets')return {preview,plan}
@@ -43,7 +44,7 @@ async function publish({db,id,email,can,rows,cmd,store,event}){
  const assets=new Map(),updates=[]
  let size=0
  for(const [i,sheet] of sheets.entries()){
-  const {uid,code,title,target}=plan[i]
+  const {uid,code,title,stamp,target}=plan[i]
   check(Array.isArray(sheet.files)&&sheet.files.length>0&&sheet.files.length<=12)
   const entries=[],seen=new Set()
   for(const f of sheet.files){
@@ -63,11 +64,11 @@ async function publish({db,id,email,can,rows,cmd,store,event}){
   entries.sort((a,b)=>a.name.localeCompare(b.name))
   const r=rows.find(x=>x.id===target)||{id:randomUUID(),code,title,folder,kind:'Sheet',discipline:'',pack:'',assignee:email,reviewer:'',due:'',status:'Planned',links:[],revision:0,history:[event('Created by Publisher')]}
   const prior=r.publications||[]
-  const run=hash(JSON.stringify([model,uid,code,title,entries]))
+  const run=hash(JSON.stringify([model,uid,code,title,stamp,entries]))
   if(prior.at(-1)?.run===run){updates.push({code:r.code,version:prior.length,unchanged:true});continue}
   const version=prior.length+1
   r.binding={model,uid}
-  r.publications=[...prior,{version,run,code,title,entries,...event('Published')}]
+  r.publications=[...prior,{version,run,code,title,stamp,entries,...event('Published')}]
   if(r.status==='Planned')r.status='In progress'
   r.revision++
   r.history.push(event('Published v'+version,code+' · '+entries.map(e=>e.ext.toUpperCase()).join(' / ')))
