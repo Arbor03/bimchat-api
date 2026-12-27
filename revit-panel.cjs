@@ -27,7 +27,7 @@ async function snapshot(db,model,email){
 }
 async function readMessages(db,args,before){
  const bound=before?' AND v.id=$5 AND (created_at,id)<(SELECT created_at,id FROM messages WHERE id=$6 AND conversation_id=v.id)':'';
- return (await db.query(`WITH visible AS (${scopedConversations}) SELECT v.id AS conversation_id,m.id,m.sender,m.message,m.created_at,
+ return (await db.query(`WITH visible AS (${scopedConversations}) SELECT v.id AS conversation_id,m.id,m.sender,m.message,m.created_at,${process.env.BIMCHAT_TEAM_ACCESS==='1' ? "m.file_id AS access_file_id," : ""}
  CASE WHEN m.file_id=$4 OR (m.file_id IS NULL AND v.file_id=$4) THEN m.element_id END AS element_id,m.element_name,
  (SELECT json_agg(json_build_object('id',a.id,'name',a.file_name)) FROM attachments a WHERE a.message_id=m.id) AS attachments
  FROM visible v CROSS JOIN LATERAL (SELECT * FROM messages WHERE conversation_id=v.id ${bound} ORDER BY created_at DESC,id DESC LIMIT 200) m

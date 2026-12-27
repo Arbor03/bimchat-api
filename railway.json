@@ -1,0 +1,1 @@
+{"deploy":{"preDeployCommand":["node team-access/migrate.cjs"]}}

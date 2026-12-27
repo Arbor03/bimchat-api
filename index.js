@@ -25,6 +25,7 @@ const rawPool = new Pool({
 
 const pool = require('./product-writer-fences.cjs')({enabled:ownershipEnabled,app,rawPool});
 require('./revit-panel.cjs')(app,rawPool,authenticateToken);
+if (process.env.BIMCHAT_TEAM_ACCESS==='1') require('./team-access/routes.cjs').mount({app,pool:rawPool,auth:authenticateToken});
 const catalogNotifications = require('./product-catalog-notifications.cjs')({pool:rawPool});
 require('./archive-folders/routes.cjs')({app,pool:rawPool,auth:authenticateToken,enabled:process.env.BIMCHAT_ARCHIVE_FOLDERS==='1',ownershipEnabled});
 app.use(catalogNotifications.middleware);
@@ -393,6 +394,7 @@ function authenticateToken(req, res, next) {
     jwt.verify(token, process.env.JWT_SECRET, (err, user) => {
         if (err) return res.status(403).json({ error: 'Invalid token' });
         req.user = user;
+        if (process.env.BIMCHAT_TEAM_ACCESS==='1') return require('./team-access/gate.cjs').middleware(rawPool,req,res,next);
         next();
     });
 }
@@ -710,7 +712,8 @@ app.get('/drive/files/:projectId', authenticateToken, async (req, res) => {
             [req.params.projectId]
         );
 
-        const files = await require('./archive-folders/legacy-guard.cjs').filter(pool, Number(req.params.projectId), req.user.email, result.rows);
+        let files = await require('./archive-folders/legacy-guard.cjs').filter(pool, Number(req.params.projectId), req.user.email, result.rows);
+        if (process.env.BIMCHAT_TEAM_ACCESS==='1') files = files.filter(f=>req.teamDownload(f.relative_path));
 
         if (b2Client) {
             await Promise.all(files.map(async (f) => {
@@ -1747,7 +1750,7 @@ app.put('/tasks/:id', authenticateToken, async (req, res) => {
         const { status, viewName, assignee } = req.body;
 
         await pool.query(
-            'UPDATE tasks SET status = $1, view_name = $2, assignee = $3 WHERE id = $4',
+            (process.env.BIMCHAT_TEAM_ACCESS==='1' ? 'UPDATE tasks SET status = COALESCE($1,status), view_name = COALESCE($2,view_name), assignee = COALESCE($3,assignee) WHERE id = $4' : 'UPDATE tasks SET status = $1, view_name = $2, assignee = $3 WHERE id = $4'),
             [status, viewName, assignee, req.params.id]
         );
 
@@ -1807,7 +1810,7 @@ app.get('/notifications/:projectName', authenticateToken, async (req, res) => {
     try {
         const result = await pool.query(
             `SELECT * FROM notifications 
-             WHERE project_name = $1 AND created_by != $2 AND is_read = FALSE
+             WHERE project_name = $1 AND created_by != $2 AND ${process.env.BIMCHAT_TEAM_ACCESS==='1' ? "NOT EXISTS (SELECT 1 FROM bimchat_archive.notification_reads nr WHERE nr.email=lower($2) AND nr.notification_id=notifications.id::text)" : "is_read = FALSE"}
              ORDER BY created_at DESC`,
             [req.params.projectName, req.user.email]
         );
@@ -1819,6 +1822,10 @@ app.get('/notifications/:projectName', authenticateToken, async (req, res) => {
 
 app.put('/notifications/read/:projectName', authenticateToken, async (req, res) => {
     try {
+        if (process.env.BIMCHAT_TEAM_ACCESS==='1') {
+            await rawPool.query('INSERT INTO bimchat_archive.notification_reads(email,notification_id) SELECT lower($1),id::text FROM notifications WHERE project_name=$2 AND task_id::text=ANY($3::text[]) ON CONFLICT DO NOTHING',[req.user.email,req.params.projectName,req.visibleTaskIds]);
+            return res.json({success:true});
+        }
         await pool.query(
             'UPDATE notifications SET is_read = TRUE WHERE project_name = $1 AND created_by != $2',
             [req.params.projectName, req.user.email]
@@ -2169,6 +2176,10 @@ app.post('/attachments/upload', authenticateToken, (req, res) => {
         }
 
         try {
+            if (process.env.BIMCHAT_TEAM_ACCESS==='1') {
+                req.attachmentParsed=true;
+                await require('./team-access/gate.cjs').guard(rawPool,req);
+            }
             const { message_id, task_id, comment_id } = req.body;
             const userEmail = req.user.email;
 
