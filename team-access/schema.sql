@@ -1,4 +1,11 @@
--- Apply only to a staging database after the existing archive schema.
+CREATE TABLE IF NOT EXISTS bimchat_archive.documents (
+ project_id integer NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
+ id uuid NOT NULL,
+ code text NOT NULL,
+ data jsonb NOT NULL,
+ PRIMARY KEY(project_id,id),
+ UNIQUE(project_id,code)
+);
 CREATE TABLE IF NOT EXISTS bimchat_archive.team_policies (
  project_id integer PRIMARY KEY REFERENCES public.projects(id) ON DELETE CASCADE,
  data jsonb NOT NULL

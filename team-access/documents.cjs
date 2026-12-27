@@ -1,0 +1,131 @@
+'use strict'
+const {randomUUID}=require('node:crypto')
+const {check,norm,allowed}=require('./policy.cjs')
+const kinds=['Sheet','Report','Model','Schedule','Specification','Other']
+const transitions={
+ 'Planned':{'Start work':'In progress'},
+ 'In progress':{'Submit for review':'Ready for review'},
+ 'Ready for review':{'Start review':'In review'},
+ 'In review':{'Request changes':'Changes requested','Complete review':'Reviewed'},
+ 'Changes requested':{'Resume work':'In progress'},
+ 'Reviewed':{'Reopen':'In progress'}
+}
+function clean(v,max,required=false){
+ check(v==null||typeof v==='string')
+ const s=(v||'').trim().normalize('NFC')
+ check((!required||s)&&s.length<=max&&!/[\x00-\x1f\x7f]/.test(s),'Invalid field',400)
+ return s
+}
+function fields(x,p,folder){
+ const code=clean(x.code,80,true),title=clean(x.title,220,true),kind=x.kind||'Sheet'
+ const discipline=clean(x.discipline,50),pack=clean(x.pack,100),due=clean(x.due,10)
+ check(kinds.includes(kind)&&(!due||(/^\d{4}-\d\d-\d\d$/.test(due)&&Number.isFinite(Date.parse(due))&&new Date(due).toISOString().slice(0,10)===due)))
+ const assignee=norm(x.assignee),reviewer=norm(x.reviewer)
+ for(const [who,right] of [[assignee,'edit'],[reviewer,'review']]){
+  if(who)check(p.members.some(m=>m.email===who)&&allowed(p,who,folder,right))
+ }
+ return {code,title,kind,discipline,pack,due,assignee,reviewer}
+}
+function actions(item,email,can){
+ const review=['Ready for review','In review'].includes(item.status)
+ const permitted=review?item.reviewer===email&&can(item.folder,'review'):
+   can(item.folder,'manage')||item.assignee===email&&can(item.folder,'edit')
+ return permitted?Object.keys(transitions[item.status]):[]
+}
+module.exports=function mountRegister({app,pool,writePool,auth,load}){
+ const path='/projects/:id/team-access/documents'
+ async function handle(req,res){
+  const id=Number(req.params.id),email=norm(req.user.email),cmd=req.method==='POST'?req.body:null
+  const scoped=cmd&&writePool
+  let db,result
+  try{
+   check(Number.isSafeInteger(id)&&id>0)
+   db=scoped||await pool.connect()
+   if(!scoped)await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
+   if(cmd)await db.query('SELECT pg_advisory_xact_lock(193729,$1)',[id])
+   const p=await load(db,id)
+   const me=p.members.find(m=>m.email===email)
+   check(me)
+   const can=(folder,op)=>p.folders.some(f=>f.id===folder)&&allowed(p,email,folder,op)
+   const folderName=f=>f.parent?folderName(p.folders.find(x=>x.id===f.parent))+' / '+f.name:f.name
+   const folders=p.folders.filter(f=>can(f.id,'view')).map(f=>{
+    const manage=can(f.id,'manage')
+    const eligible=op=>manage?p.members.filter(m=>allowed(p,m.email,f.id,op)).map(m=>m.email):[]
+    return {id:f.id,name:folderName(f),manage,authors:eligible('edit'),reviewers:eligible('review')}
+   })
+   const paths=new Map([['','@root']])
+   const tree=(await db.query('SELECT folders FROM bimchat_archive.projects WHERE project_id=$1',[id])).rows[0]?.folders||[]
+   for(const f of tree)paths.set(f.path,f.id)
+   const files=(await db.query('SELECT id,relative_path,current_version FROM cloud_files WHERE project_id=$1 ORDER BY relative_path',[id])).rows.flatMap(f=>{
+    const parts=f.relative_path.replace(/\\/g,'/').normalize('NFC').split('/')
+    if(parts.some(s=>!s||s==='.'||s==='..'||/_backup$/i.test(s)))return []
+    const folder=paths.get(parts.slice(0,-1).join('/'))
+    if(!folder||!can(folder,'view'))return []
+    return [{id:f.id,path:parts.join('/'),version:f.current_version,folder}]
+   })
+   const getRows=async()=> (await db.query('SELECT data FROM bimchat_archive.documents WHERE project_id=$1 ORDER BY code',[id])).rows.map(x=>x.data)
+   let rows=await getRows()
+   const event=(action,note='')=>({at:new Date().toISOString(),email,action,note})
+   if(cmd){
+    if(cmd.op==='create'){
+     check(can(cmd.folder,'manage')&&Array.isArray(cmd.items)&&cmd.items.length>0&&cmd.items.length<=500)
+     for(const x of cmd.items){
+      const row={...fields(x,p,cmd.folder),folder:cmd.folder,id:randomUUID(),status:'Planned',revision:1,links:[],history:[event('Created')]}
+      await db.query('INSERT INTO bimchat_archive.documents(project_id,id,code,data) VALUES($1,$2,$3,$4)',[id,row.id,row.code.toUpperCase(),row])
+     }
+    }else{
+     const item=rows.find(x=>x.id===cmd.id)
+     check(item&&can(item.folder,'view')&&item.revision===cmd.revision)
+     const manage=can(item.folder,'manage')
+     if(cmd.op==='edit'){
+      check(manage&&['Planned','In progress','Changes requested'].includes(item.status))
+      const next=fields(cmd.item,p,item.folder)
+      const diff=Object.keys(next).filter(k=>next[k]!==item[k]).map(k=>k+': '+(item[k]||'—')+' → '+(next[k]||'—'))
+      check(diff.length)
+      Object.assign(item,next)
+      item.history.push(event('Updated',diff.join(' · ')))
+     }else if(cmd.op==='link'){
+      check(manage||item.assignee===email&&can(item.folder,'edit'))
+      check(['Planned','In progress','Changes requested'].includes(item.status))
+      const file=files.find(f=>f.id===cmd.file&&f.version===cmd.version)
+      check(file&&['Input','Output'].includes(cmd.kind))
+      const link={kind:cmd.kind,file:file.id,version:file.version}
+      check(!item.links.some(l=>l.kind===link.kind&&l.file===link.file&&l.version===link.version))
+      item.links.push(link)
+      item.history.push({...event('Linked '+link.kind),...link})
+     }else{
+      check(actions(item,email,can).includes(cmd.op))
+      const note=clean(cmd.note,500,cmd.op==='Request changes')
+      if(cmd.op==='Submit for review'){
+       check(item.reviewer&&p.members.some(m=>m.email===item.reviewer)&&allowed(p,item.reviewer,item.folder,'review'))
+       const outputs=item.links.filter(l=>l.kind==='Output')
+       check(outputs.length&&outputs.every((l,index)=>outputs.slice(index+1).some(k=>k.file===l.file)||files.some(f=>f.id===l.file&&f.version===l.version&&allowed(p,item.reviewer,f.folder,'view'))))
+      }
+      item.status=transitions[item.status][cmd.op]
+      item.history.push(event(cmd.op,note))
+     }
+     item.revision++
+     const updated=await db.query('UPDATE bimchat_archive.documents SET code=$3,data=$4 WHERE project_id=$1 AND id=$2 AND (data->>\'revision\')::int=$5 RETURNING id',[id,item.id,item.code.toUpperCase(),item,item.revision-1])
+     check(updated.rows.length===1)
+    }
+    rows=await getRows()
+   }
+   const visible=rows.filter(r=>can(r.folder,'view')).map(r=>{
+    const manage=can(r.folder,'manage'),open=['Planned','In progress','Changes requested'].includes(r.status)
+    const describe=l=>{
+     const f=files.find(x=>x.id===l.file)
+     return f?{...l,path:f.path,latest:f.version}:{kind:l.kind,action:l.action,at:l.at,email:l.email,path:'Restricted or unavailable'}
+    }
+    return {...r,editable:manage&&open,linkable:open&&(manage||r.assignee===email&&can(r.folder,'edit')),actions:actions(r,email,can),links:r.links.map(describe),history:r.history.map(e=>e.file?describe(e):e)}
+   })
+   result={folders,kinds,files,items:visible,email}
+   if(!scoped)await db.query('COMMIT')
+  }catch(e){
+   if(db&&!scoped)await db.query('ROLLBACK').catch(()=>{})
+   return res.status(e.status||409).json({error:'Document unavailable'})
+  }finally{if(db&&!scoped)db.release()}
+  res.json(result)
+ }
+ app.get(path,auth,handle)
+ app.post(path,auth,handle)
+}
