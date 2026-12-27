@@ -90,6 +90,12 @@ async function download({db,id,can,rows,cmd,store}){
  check(r&&can(r.folder,'download'))
  const f=r.publications?.find(x=>x.version===cmd.version)?.entries.find(x=>x.sum===cmd.sum&&x.name===cmd.name)
  check(f)
+ if(cmd.op==='sheetPdf'){
+  check(f.ext==='pdf'&&f.size<=30*1024*1024)
+  const body=Buffer.from(await store.read(key(id,f.sum)))
+  check(hash(body)===f.sum)
+  return {pdf:body.toString('base64')}
+ }
  return {url:await store.get(key(id,f.sum),f.name)}
 }
 module.exports={publish,download}

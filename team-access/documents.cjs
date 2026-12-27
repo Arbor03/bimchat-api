@@ -8,7 +8,7 @@ const transitions={
  'Ready for review':{'Start review':'In review'},
  'In review':{'Request changes':'Changes requested','Complete review':'Reviewed'},
  'Changes requested':{'Resume work':'In progress'},
- 'Reviewed':{'Reopen':'In progress'}
+ 'Reviewed':{'Reopen':'In progress'},'Issued':{'Start next revision':'In progress'}
 }
 function clean(v,max,required=false){
  check(v==null||typeof v==='string')
@@ -27,6 +27,7 @@ function fields(x,p,folder){
  return {code,title,kind,discipline,pack,due,assignee,reviewer}
 }
 function actions(item,email,can){
+ if(item.status==='Issued')return can(item.folder,'manage')?['Start next revision']:[]
  const review=['Ready for review','In review'].includes(item.status)
  const permitted=review?item.reviewer===email&&can(item.folder,'review'):
    can(item.folder,'manage')||item.assignee===email&&can(item.folder,'edit')
@@ -66,9 +67,9 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
    const getRows=async()=> (await db.query('SELECT data FROM bimchat_archive.documents WHERE project_id=$1 ORDER BY code',[id])).rows.map(x=>x.data)
    let rows=await getRows()
    const event=(action,note='')=>({at:new Date().toISOString(),email,action,note})
-   if(cmd&&['previewSheets','publishSheets','getOutput'].includes(cmd.op)){
+   if(cmd&&['previewSheets','publishSheets','getOutput','sheetPdf'].includes(cmd.op)){
     const pub=require('./publisher.cjs')
-    const data=await (cmd.op==='getOutput'?pub.download:pub.publish)({db,id,email,can,rows,cmd,store,event})
+    const data=await (['getOutput','sheetPdf'].includes(cmd.op)?pub.download:pub.publish)({db,id,email,can,rows,cmd,store,event})
     if(!scoped)await db.query('COMMIT')
     return res.json(data)
    }
@@ -83,9 +84,34 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
      const item=rows.find(x=>x.id===cmd.id)
      check(item&&can(item.folder,'view')&&item.revision===cmd.revision)
      const manage=can(item.folder,'manage')
-     if(cmd.op==='edit'){
+     const pub=item.publications?.at(-1),pdf=pub?.entries.find(e=>e.ext==='pdf')
+     const marks=item.marks||=[],issues=item.issues||[]
+     if(['mark','resolve'].includes(cmd.op)){
+      check(pdf&&cmd.sum===pdf.sum&&cmd.version===pub.version&&item.status==='In review')
+      check(item.reviewer===email&&can(item.folder,'review')&&can(item.folder,'download'))
+      const note=clean(cmd.note,500,true)
+      if(cmd.op==='mark'){
+       const {x,y,w,h}=cmd
+       check([x,y,w,h].every(n=>Number.isFinite(n)&&n>=0&&n<=1)&&x+w<=1.000001&&y+h<=1.000001&&w>=.005&&h>=.005&&marks.length<1000)
+       item.marks=[...marks,{id:randomUUID(),x,y,w,h,page:1,version:pub.version,sum:pdf.sum,...event('Markup',note)}]
+      }else{
+       const m=marks.find(m=>m.id===cmd.mark&&m.version===pub.version&&m.sum===pdf.sum)
+       check(m&&!m.resolved)
+       m.resolved=event('Resolved',note)
+      }
+      item.history.push(event((cmd.op==='mark'?'Markup':'Resolved')+' · v'+pub.version,note))
+     }else if(cmd.op==='issue'){
+      const label=clean(cmd.label,24,true).toUpperCase(),purpose=clean(cmd.purpose,140,true)
+      check(manage&&item.status==='Reviewed'&&pdf&&cmd.version===pub.version&&cmd.sum===pdf.sum&&item.kind==='Sheet'&&pub.code===item.code)
+      check(item.reviewedRun===pub.run&&!marks.some(m=>m.version===pub.version&&!m.resolved))
+      check(/^[A-Z0-9][A-Z0-9._-]*$/.test(label)&&!issues.some(r=>r.label===label||r.version===pub.version))
+      const released={...event('Issued',purpose),label,code:item.code,title:item.title,model:item.binding.model,uid:item.binding.uid,version:pub.version,run:pub.run,reviewer:item.reviewer,entries:pub.entries}
+      item.issues=[...issues,released];item.status='Issued'
+      item.history.push(event('Issued '+label+' · v'+pub.version,purpose))
+     }else if(cmd.op==='edit'){
       check(manage&&['Planned','In progress','Changes requested'].includes(item.status))
       const next=fields(cmd.item,p,item.folder)
+      check(!item.binding||next.kind==='Sheet')
       const diff=Object.keys(next).filter(k=>next[k]!==item[k]).map(k=>k+': '+(item[k]||'—')+' → '+(next[k]||'—'))
       check(diff.length)
       Object.assign(item,next)
@@ -102,7 +128,12 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
      }else{
       check(actions(item,email,can).includes(cmd.op))
       const note=clean(cmd.note,500,cmd.op==='Request changes')
+      if(cmd.op==='Complete review'){
+       check(!marks.some(m=>m.version===pub?.version&&!m.resolved))
+       item.reviewedRun=pub?.run||null
+      }
       if(cmd.op==='Submit for review'){
+       check(!issues.some(r=>r.version===pub?.version))
        check(item.reviewer&&p.members.some(m=>m.email===item.reviewer)&&allowed(p,item.reviewer,item.folder,'review'))
        const outputs=item.links.filter(l=>l.kind==='Output')
        check((item.publications?.length||outputs.length)&&outputs.every((l,index)=>outputs.slice(index+1).some(k=>k.file===l.file)||files.some(f=>f.id===l.file&&f.version===l.version&&allowed(p,item.reviewer,f.folder,'view'))))
@@ -122,7 +153,7 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
      const f=files.find(x=>x.id===l.file)
      return f?{...l,path:f.path,latest:f.version}:{kind:l.kind,action:l.action,at:l.at,email:l.email,path:'Restricted or unavailable'}
     }
-    return {...r,downloadable:can(r.folder,'download'),editable:manage&&open,linkable:open&&(manage||r.assignee===email&&can(r.folder,'edit')),actions:actions(r,email,can),links:r.links.map(describe),history:r.history.map(e=>e.file?describe(e):e)}
+    return {...r,issuer:manage,downloadable:can(r.folder,'download'),editable:manage&&open,linkable:open&&(manage||r.assignee===email&&can(r.folder,'edit')),actions:actions(r,email,can),links:r.links.map(describe),history:r.history.map(e=>e.file?describe(e):e)}
    })
    result={folders,kinds,files,items:visible,email}
    if(!scoped)await db.query('COMMIT')
