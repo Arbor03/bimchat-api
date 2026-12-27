@@ -107,6 +107,7 @@ function mount({app,pool,auth,writePool=null,store}){
   }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});res.status(e.status||409).json({error:'Invitation unavailable'})}
   finally{if(c)c.release()}
  })
+ timeRoutes({app,pool,writePool,auth})
  require('./documents.cjs')({app,pool,writePool,auth,load,store})
  const path='/projects/:id/team-access'
  async function handle(req,res){
@@ -119,6 +120,64 @@ function mount({app,pool,auth,writePool=null,store}){
    res.set('Cache-Control','no-store').json(await transact(pool,Number(req.params.id),req.user.email,null,{file:req.params.file,version:Number(req.params.version)}))
   }catch(e){res.status(e.status||500).json({error:e.status?e.message:'Access service unavailable'})}
  })
+ app.get(path,auth,handle);app.post(path,auth,handle)
+}
+function timeRoutes({app,pool,writePool,auth}){
+ const path='/projects/:id/team-access/time'
+ async function handle(req,res){
+  const id=Number(req.params.id),email=norm(req.user.email),write=req.method==='POST'
+  let db,out
+  const scoped=write&&writePool
+  try{
+   check(Number.isSafeInteger(id)&&id>0&&email)
+   db=scoped||await pool.connect()
+   if(!scoped)await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
+   const p=await load(db,id),me=p.members.find(m=>m.email===email)
+   check(me)
+   const models=new Map((await db.query('SELECT id,file_name FROM revit_files WHERE project_id=$1',[id])).rows.map(m=>[m.id,m.file_name]))
+   async function visible(model){
+    if(model==null)return true
+    if(!models.has(model))return false
+    try{await require('./gate.cjs').guard(db,{method:'GET',route:{path:'/revit-panel/:fileId'},params:{fileId:model},user:{email},body:{}});return true}
+    catch(e){if(e.status===403||e.status===404)return false;throw e}
+   }
+   if(write){
+    const rows=req.body?.rows,now=Math.floor(Date.now()/1000)
+    check(Array.isArray(rows)&&rows.length>0&&rows.length<=360,'Invalid batch',400)
+    const checked=new Set(),ticks=new Set()
+    for(const r of rows){
+     check(Number.isSafeInteger(r?.tick)&&r.tick%5===0&&r.tick<=now&&r.tick>=now-86400*90&&!ticks.has(r.tick)&&/^[a-f0-9]{32}$/i.test(r.entry)&&
+       (r.activity==='External'?r.model===null:['Revit','Consultation','Processing'].includes(r.activity)&&Number.isSafeInteger(r.model)),'Invalid interval',400)
+     ticks.add(r.tick)
+     if(!checked.has(r.model)){check(await visible(r.model));checked.add(r.model)}
+    }
+    const args=[email,id],values=rows.map((r,i)=>{
+     args.push(r.tick,r.model,r.activity,r.entry)
+     return '($1,$2,'+[3,4,5,6].map(n=>'$'+(n+i*4)).join(',')+')'
+    })
+    await db.query('INSERT INTO bimchat_archive.work_time(email,project_id,tick,model,activity,entry) VALUES '+values.join(',')+' ON CONFLICT(email,tick) DO NOTHING',args)
+    const saved=await db.query('SELECT tick,entry FROM bimchat_archive.work_time WHERE email=$1 AND tick=ANY($2::bigint[])',[email,[...ticks]])
+    const keys=new Map(saved.rows.map(x=>[Number(x.tick),x.entry.replaceAll('-','')]))
+    out={accepted:rows.filter(r=>keys.get(r.tick)===r.entry.toLowerCase()).map(r=>r.entry),conflicts:rows.length-saved.rows.filter(x=>rows.some(r=>r.entry.toLowerCase()===x.entry.replaceAll('-',''))).length}
+   }else{
+    const from=Number(req.query.from),to=Number(req.query.to),zone=req.query.zone||'UTC'
+    check(Number.isSafeInteger(from)&&Number.isSafeInteger(to)&&from>0&&to>from&&to-from<=367*86400&&/^[A-Za-z0-9_+/-]{1,80}$/.test(zone),'Invalid range',400)
+    const teams=p.teams.filter(t=>me.admin||t.people.some(a=>a.email===email&&a.role==='Team Lead'))
+    const users=me.admin?null:[...new Set([email,...teams.flatMap(t=>t.people.map(x=>x.email))])]
+    const result=await db.query(`SELECT email,model,activity,to_char(to_timestamp(tick) AT TIME ZONE $4,'YYYY-MM-DD') AS day,count(*)::int*5 AS seconds
+     FROM bimchat_archive.work_time WHERE project_id=$1 AND tick>=$2 AND tick<$3 AND ($5::text[] IS NULL OR email=ANY($5::text[]))
+     GROUP BY email,model,activity,day ORDER BY day DESC,email`,[id,from,to,zone,users])
+    const permitted=new Set()
+    for(const model of new Set(result.rows.map(x=>x.model)))if(await visible(model))permitted.add(model)
+    out={email,scope:me.admin?'Project':teams.length?'Team':'Personal',teams:teams.map(t=>({name:t.name,people:t.people.map(a=>a.email)})),rows:result.rows.filter(x=>permitted.has(x.model)).map(x=>({...x,name:models.get(x.model)||'Outside Revit'}))}
+   }
+   if(!scoped)await db.query('COMMIT')
+  }catch(e){
+   if(db&&!scoped)await db.query('ROLLBACK').catch(()=>{})
+   return res.status(e.status||409).json({error:'Time request unavailable'})
+  }finally{if(db&&!scoped)db.release()}
+  res.json(out)
+ }
  app.get(path,auth,handle);app.post(path,auth,handle)
 }
 module.exports={mount,run,transact,load}

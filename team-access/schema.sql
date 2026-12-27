@@ -57,3 +57,9 @@ CREATE TABLE IF NOT EXISTS bimchat_archive.transmittals(
  project_id integer NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
  number text NOT NULL, data jsonb NOT NULL, PRIMARY KEY(project_id,number)
 );
+CREATE TABLE IF NOT EXISTS bimchat_archive.work_time(
+ email text NOT NULL, tick bigint NOT NULL, project_id integer NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
+ model integer, activity text NOT NULL CHECK(activity IN ('Revit','External','Consultation','Processing')),
+ entry uuid NOT NULL, PRIMARY KEY(email,tick)
+);
+CREATE INDEX IF NOT EXISTS work_time_project_tick ON bimchat_archive.work_time(project_id,tick);
