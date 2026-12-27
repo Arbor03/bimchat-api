@@ -94,7 +94,7 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
      const manage=can(item.folder,'manage')
      const pub=item.publications?.at(-1),pdf=pub?.entries.find(e=>e.ext==='pdf')
      const marks=item.marks||=[],issues=item.issues||[]
-     if(['mark','resolve','flag','share','progress','close','reply','verify','task'].includes(cmd.op)){
+     if(['mark','resolve','flag','share','progress','close','reply','verify','task','createTask'].includes(cmd.op)){
       check(item.kind==='Sheet'&&pdf&&cmd.sum===pdf.sum&&cmd.version===pub.version&&!['Issued','Reviewed'].includes(item.status))
       const reviewer=item.reviewer===email&&can(item.folder,'review')
       check(can(item.folder,'download')&&(reviewer||can(item.folder,'edit')||manage))
@@ -119,10 +119,28 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
        if(cmd.op==='progress'){check(!m.resolved);m.status='In Progress'}
        if(cmd.op==='resolve'){check(!m.resolved);m.resolved=event('Resolved',note);m.status='Resolved'}
        if(cmd.op==='close'){check(m.resolved&&(reviewer||m.email===email));m.status='Closed'}
-       if(cmd.op==='task'){
-        check(m.visibility!=='Personal'&&typeof cmd.task==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(cmd.task)&&item.binding)
-        check((await db.query('SELECT id FROM tasks WHERE id=$1 AND project_name=$2 AND file_id=$3',[cmd.task,p.name,item.binding.model])).rows.length===1)
-        m.task=cmd.task
+       if(cmd.op==='task'||cmd.op==='createTask'){
+        check(m.visibility!=='Personal'&&!m.task&&item.binding&&can(item.folder,'edit'))
+        const file=item.binding.model,assignee=cmd.op==='createTask'?norm(cmd.assignee||email):email
+        check(p.members.some(a=>a.email===assignee)&&allowed(p,assignee,item.folder,'view'))
+        check((await db.query('SELECT id FROM revit_files WHERE id=$1 AND project_id=$2',[file,id])).rows.length===1)
+        await require('./gate.cjs').guard(db,{method:'POST',route:{path:'/tasks'},user:{email},body:{project_name:p.name,file_id:file,assignee}})
+        if(cmd.op==='task'){
+         check(typeof cmd.task==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(cmd.task))
+         check((await db.query('SELECT id FROM tasks WHERE id=$1 AND project_name=$2 AND file_id=$3 FOR SHARE',[cmd.task,p.name,file])).rows.length===1)
+         m.task=cmd.task
+        }else{
+         check(!m.resolved)
+         const description='['+item.code+' · v'+pub.version+'] '+clean(cmd.description,500,true)
+         const priority=cmd.priority||'Normal',due=clean(cmd.due,10)
+         check(['Normal','High','Low'].includes(priority))
+         check(!due||/^\d{4}-\d\d-\d\d$/.test(due)&&Number.isFinite(Date.parse(due))&&new Date(due).toISOString().slice(0,10)===due)
+         m.task=randomUUID()
+         await db.query(`INSERT INTO tasks(id,project_name,description,assignee,created_by,element_id,element_name,view_name,status,file_id,priority,due_date)
+          VALUES ($1,$2,$3,$4,$5,-1,$6,$7,'Open',$8,$9,$10)`,[m.task,p.name,description,assignee,email,item.code,item.code+' - '+item.title,file,priority,due||null])
+         await db.query(`INSERT INTO notifications(id,type,message,created_by,task_id,project_name)
+          VALUES ($1,'NewTask',$2,$3,$4,$5)`,[randomUUID(),'New sheet task · '+item.code,email,m.task,p.name])
+        }
        }
        if(cmd.op==='verify'){check(m.verify);m.verify=false}
        m.events=[...(m.events||[]),event(cmd.op==='flag'?(m.blocking?'Blocking':'Non-blocking'):cmd.op,note)]
@@ -186,7 +204,8 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
     }
     const controller=r.reviewer===email&&can(r.folder,'review')
     const annotate=can(r.folder,'download')&&(manage||controller||can(r.folder,'edit'))&&!['Issued','Reviewed'].includes(r.status)
-    return {...r,controller,annotate,marks:(r.marks||[]).filter(m=>can(r.folder,'download')&&(m.visibility!=='Personal'||m.email===email)),issuer:manage,downloadable:can(r.folder,'download'),editable:manage&&open,linkable:open&&(manage||r.assignee===email&&can(r.folder,'edit')),actions:actions(r,email,can),links:r.links.map(describe),history:r.history.map(e=>e.file?describe(e):e)}
+    const taskMembers=annotate&&r.binding&&can(r.folder,'edit')?p.members.filter(a=>allowed(p,a.email,r.folder,'view')).map(a=>a.email):[]
+    return {...r,controller,annotate,taskMembers,marks:(r.marks||[]).filter(m=>can(r.folder,'download')&&(m.visibility!=='Personal'||m.email===email)),issuer:manage,downloadable:can(r.folder,'download'),editable:manage&&open,linkable:open&&(manage||r.assignee===email&&can(r.folder,'edit')),actions:actions(r,email,can),links:r.links.map(describe),history:r.history.map(e=>e.file?describe(e):e)}
    })
    result={folders,kinds,files,items:visible,email}
    if(!scoped)await db.query('COMMIT')
