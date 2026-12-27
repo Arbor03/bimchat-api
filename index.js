@@ -25,7 +25,7 @@ const rawPool = new Pool({
 
 const pool = require('./product-writer-fences.cjs')({enabled:ownershipEnabled,app,rawPool});
 require('./revit-panel.cjs')(app,rawPool,authenticateToken);
-if (process.env.BIMCHAT_TEAM_ACCESS==='1') require('./team-access/routes.cjs').mount({app,pool:rawPool,auth:authenticateToken});
+if (process.env.BIMCHAT_TEAM_ACCESS==='1') require('./team-access/routes.cjs').mount({app,pool:rawPool,auth:authenticateToken,writePool:ownershipEnabled?pool:null});
 const catalogNotifications = require('./product-catalog-notifications.cjs')({pool:rawPool});
 require('./archive-folders/routes.cjs')({app,pool:rawPool,auth:authenticateToken,enabled:process.env.BIMCHAT_ARCHIVE_FOLDERS==='1',ownershipEnabled});
 app.use(catalogNotifications.middleware);

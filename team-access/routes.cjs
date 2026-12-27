@@ -37,11 +37,11 @@ async function load(c,id){
  })
  return {id,files,shares:data.shares||[],name:project.name,members,folders,teams:data.teams||[],grants:(data.grants||[]).filter(g=>folders.some(f=>f.id===g.folder)),revision:data.revision||1,audit:data.audit||[]}
 }
-async function transact(pool,id,email,cmd,resource=null){
+async function transact(pool,id,email,cmd,resource=null,scoped=null){
  check(Number.isSafeInteger(id)&&id>0,'Invalid project',400)
- const c=await pool.connect()
+ const c=scoped||await pool.connect()
  try{
-  await c.query('BEGIN ISOLATION LEVEL SERIALIZABLE')
+  if(!scoped)await c.query('BEGIN ISOLATION LEVEL SERIALIZABLE')
   await c.query('SELECT pg_advisory_xact_lock(193729,$1)',[id])
   const p=await load(c,id)
   if(resource){
@@ -49,7 +49,7 @@ async function transact(pool,id,email,cmd,resource=null){
    check(policy.versionAccess(p,email,file,version,'view'),'Version unavailable',404)
    const record=p.files.find(f=>f.id===file)
    const body={file,version,name:record.name,review:policy.versionAccess(p,email,file,version,'review'),download:policy.versionAccess(p,email,file,version,'download')}
-   await c.query('COMMIT');return body
+   if(!scoped)await c.query('COMMIT');return body
   }
   const {body,next}=run(p,email,cmd)
   if(next){
@@ -59,14 +59,14 @@ async function transact(pool,id,email,cmd,resource=null){
    const restrictions=Object.fromEntries(next.folders.map(f=>[f.id,f.restricted]))
    await c.query('INSERT INTO bimchat_archive.team_policies(project_id,data) VALUES($1,$2) ON CONFLICT(project_id) DO UPDATE SET data=excluded.data',[id,{revision,teams,grants,audit,roles,restrictions,admins,shares}])
   }
-  await c.query('COMMIT');return body
- }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e}finally{c.release()}
+  if(!scoped)await c.query('COMMIT');return body
+ }catch(e){if(!scoped)await c.query('ROLLBACK').catch(()=>{});throw e}finally{if(!scoped)c.release()}
 }
-function mount({app,pool,auth}){
+function mount({app,pool,auth,writePool=null}){
  const path='/projects/:id/team-access'
  async function handle(req,res){
   try{
-   res.set('Cache-Control','no-store').json(await transact(pool,Number(req.params.id),req.user.email,req.method==='GET'?null:req.body))
+   res.json(await transact(pool,Number(req.params.id),req.user.email,req.method==='GET'?null:req.body,null,req.method==='POST'?writePool:null))
   }catch(e){res.status(e.status||500).json({error:e.status?e.message:'Access service unavailable'})}
  }
  app.get(path+'/files/:file/versions/:version',auth,async(req,res)=>{
