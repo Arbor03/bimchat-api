@@ -79,7 +79,7 @@ function view(p,email){
  })
  const grants=p.grants.filter(g=>managed.has(g.folder)&&(m.admin||g.by===m.email))
  return {id:p.id,name:p.name,revision:p.revision,me:m,roles,levels:levels.slice(1),teams,folders,grants,files,shares,
- members:m.admin?p.members:m.owner?p.members.map(({email,admin,bootstrap})=>({email,admin,bootstrap})):[m],audit:m.admin?p.audit.slice(-12).reverse():[]}
+ invites:m.admin?p.invites||[]:[],members:m.admin?p.members:m.owner?p.members.map(({email,admin,bootstrap})=>({email,admin,bootstrap})):[m],audit:m.admin?p.audit.slice(-12).reverse():[]}
 }
 function label(value){
  check(typeof value==='string'&&value.trim()&&value.trim().length<=80,'Enter a name of up to 80 characters',400)
@@ -135,6 +135,17 @@ function change(p,email,c){
  }else{
   check(m.admin)
   switch(c.op){
+   case 'invite':{
+    const email=norm(c.email)
+    check(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)&&email.length<=254)
+    check(!q.members.some(x=>x.email===email)&&!q.invites.some(x=>x.email===email),'Already added',409)
+    q.invites.push({id:randomUUID(),email,role:role(),by:actor,expires:new Date(Date.now()+7*86400000).toISOString()})
+    detail='Invite '+email+' / '+c.role+' / 7 days';break
+   }
+   case 'cancelInvite':{
+    const item=q.invites.find(i=>i.id===c.id)
+    check(item);q.invites=q.invites.filter(i=>i!==item);detail='Withdraw invitation for '+item.email;break
+   }
    case 'team':detail=label(c.name);unique(detail);q.teams.push({id:randomUUID(),name:detail,people:[]});break
    case 'rename':check(team);detail=label(c.name);unique(detail);team.name=detail;break
    case 'removeTeam':check(team);detail=team.name;q.teams=q.teams.filter(t=>t!==team);q.shares=(q.shares||[]).filter(s=>s.team!==team.id);q.grants=q.grants.filter(g=>g.team!==team.id);break

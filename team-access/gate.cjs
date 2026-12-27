@@ -19,7 +19,7 @@ async function guard(db,req){
  const one=async(...args)=>{const result=await rows(...args);check(result.length===1,'Unavailable',404);return result[0]}
  const pass=x=>x
  check(email&&typeof route==='string')
- if(route.startsWith('/projects/:id/team-access')||route.startsWith('/auth/')||route==='/archive/devices/register')return pass
+ if(route==='/invitations'||route==='/invitations/:project/:invite'||route.startsWith('/projects/:id/team-access')||route.startsWith('/auth/')||route==='/archive/devices/register')return pass
  if(route.startsWith('/drive/ownership/')||route==='/drive/catalog/wait')return pass
  if(route==='/projects'){
   if(method==='POST'){
