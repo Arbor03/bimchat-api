@@ -61,7 +61,7 @@
   },
   {
     "path": "index.js",
-    "sha256": "9B35B21E9431FC9C335C58BB19F0B33FAD18CCDF2A8482377BE7D35CD15724F6"
+    "sha256": "65CC00CB99CA2B8902942382BCE3D1505F54E97765CEA5E133489DDD7DAA62C5"
   },
   {
     "path": "product-baseline-binding.cjs",
@@ -333,7 +333,7 @@
   },
   {
     "path": "team-access/schema.sql",
-    "sha256": "7509F997996B560984D5047D27434532B54D95163FB02194FEC7D80D83BAFD7C"
+    "sha256": "23DC873A9648EC71C72151C8A11BC314F0D002EE79E5B80BC8BD463E37C64420"
   },
   {
     "path": "team-access/migrate.cjs",
@@ -346,5 +346,9 @@
   {
     "path": "team-access/publisher.cjs",
     "sha256": "DD268C00B5F1095F015115FABCD4521BFE9183216ADA34CC82F4EF9832D41F92"
+  },
+  {
+    "path": "team-access/versions.cjs",
+    "sha256": "5BAB80C14BCF497CF2E0FD4E0ABF24DD2036CAAFCEBC3FA9DA431557F9AE40C9"
   }
 ]

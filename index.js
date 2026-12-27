@@ -453,14 +453,14 @@ function startFragConversion(fileId, ifcR2Key) {
     });
 }
 
-async function runCoordinatedFragConversion(fileId, ifcR2Key) {
+async function runCoordinatedFragConversion(fileId, ifcR2Key, db=pool) {
     if (!ifcR2Key) throw new Error('OWNERSHIP_WORKER_INPUT_REQUIRED');
     // The route's durable storage reservation remains started until the worker
     // exits and this catalog write commits. Message-only success is insufficient.
-    await pool.query("UPDATE revit_files SET frag_status='pending', frag_error=NULL WHERE id=$1", [fileId]);
+    await db.query("UPDATE revit_files SET frag_status='pending', frag_error=NULL WHERE id=$1", [fileId]);
     const result = await require('./scoped-api-v11/worker-lifecycle.cjs').run(() =>
         new Worker(require('path').join(__dirname, 'fragWorker.js'), {workerData:{fileId,ifcR2Key,ownershipCoordinated:true}}));
-    await pool.query("UPDATE revit_files SET frag_r2_key=$1, frag_status='ready', frag_error=NULL WHERE id=$2", [result.fragKey,fileId]);
+    await db.query("UPDATE revit_files SET frag_r2_key=$1, frag_status='ready', frag_error=NULL WHERE id=$2", [result.fragKey,fileId]);
 }
 
 // ==================== AUTH ROUTES ====================
@@ -1218,7 +1218,7 @@ app.delete('/projects/:id', authenticateToken, async (req, res) => {
             try {
                 // Web viewer exports: IFC + Fragments per cdo revit_file
                 const rf = await pool.query(
-                    `SELECT ifc_r2_key, frag_r2_key FROM revit_files WHERE project_id = $1`,
+                    `SELECT ifc_r2_key, frag_r2_key FROM revit_files WHERE project_id = $1 ${historyEnabled?'UNION SELECT v.ifc_key,v.frag_key FROM viewer_versions v JOIN revit_files f ON f.id=v.file_id WHERE f.project_id=$1':''}`,
                     [projectId]
                 );
                 for (const r of rf.rows) {
@@ -1520,6 +1520,16 @@ app.put('/revit-files/:id/folder', authenticateToken, async (req, res) => {
     }
 });
 
+const versions = require('./team-access/versions.cjs');
+const historyEnabled = process.env.BIMCHAT_TEAM_ACCESS==='1';
+app.get('/web-export/:fileId/versions', authenticateToken, async (req,res)=>{
+    if(!historyEnabled)return res.sendStatus(404);
+    try {
+        const items=await versions.list(pool,req.params.fileId,req.user.email);
+        res.set('Cache-Control','private, no-store').json({items});
+    } catch { res.status(503).json({error:'Version history unavailable'}); }
+});
+
 // ==================== WEB EXPORT (IFC -> R2 + element_mapping + Fragments) ====================
 app.get('/element-mapping/:fileId/resolve', authenticateToken, async (req, res) => {
     try {
@@ -1527,9 +1537,9 @@ app.get('/element-mapping/:fileId/resolve', authenticateToken, async (req, res) 
         if (!guid) return res.status(400).json({ error: 'guid is required' });
  
         const r = await pool.query(
-            `SELECT element_id, element_name FROM element_mapping
-             WHERE file_id = $1 AND ifc_guid = $2 LIMIT 1`,
-            [req.params.fileId, guid]
+            req.query.version===undefined ? 'SELECT element_id, element_name FROM element_mapping WHERE file_id=$1 AND ifc_guid=$2 LIMIT 1'
+            : 'SELECT element_id, element_name FROM viewer_elements WHERE file_id=$1 AND ifc_guid=$2 AND version=$3 LIMIT 1',
+            req.query.version===undefined ? [req.params.fileId,guid] : [req.params.fileId,guid,versions.parse(req.query.version)]
         );
  
         if (r.rows.length === 0) return res.json({ found: false });
@@ -1553,9 +1563,9 @@ app.get('/element-mapping/:fileId/by-element', authenticateToken, async (req, re
         if (!elementId) return res.status(400).json({ error: 'elementId is required' });
  
         const r = await pool.query(
-            `SELECT ifc_guid, element_name FROM element_mapping
-             WHERE file_id = $1 AND element_id = $2 LIMIT 1`,
-            [req.params.fileId, parseInt(elementId)]
+            req.query.version===undefined ? 'SELECT ifc_guid, element_name FROM element_mapping WHERE file_id=$1 AND element_id=$2 LIMIT 1'
+            : 'SELECT ifc_guid, element_name FROM viewer_elements WHERE file_id=$1 AND element_id=$2 AND version=$3 LIMIT 1',
+            req.query.version===undefined ? [req.params.fileId,parseInt(elementId)] : [req.params.fileId,parseInt(elementId),versions.parse(req.query.version)]
         );
  
         if (r.rows.length === 0) return res.json({ found: false });
@@ -1620,6 +1630,12 @@ app.post('/web-export/:fileId/confirm', authenticateToken, async (req, res) => {
         );
         if (pm.rows.length === 0) return res.status(403).json({ error: 'Not a member of this project' });
 
+        if (historyEnabled) {
+            const save=db=>versions.publish(db,fileId,r2Key,Array.isArray(mapping)?mapping:[],req.user.email,
+                (id,key)=>runCoordinatedFragConversion(id,key,db));
+            const saved=ownershipEnabled ? await save(pool) : await require('./scoped-api-v11/coordinator.cjs').transaction(rawPool,save);
+            return res.json({success:true,count:saved.mapped,version:saved.version,viewerReady:true});
+        }
         if (r2Key) {
             await pool.query(
                 `UPDATE revit_files SET ifc_r2_key = $1, ifc_uploaded_at = NOW() WHERE id = $2`,
@@ -1657,14 +1673,14 @@ app.post('/web-export/:fileId/confirm', authenticateToken, async (req, res) => {
 app.get('/web-export/:fileId/status', authenticateToken, async (req, res) => {
     try {
         const fr = await pool.query(
-            `SELECT frag_status, frag_r2_key, frag_error, ifc_uploaded_at FROM revit_files WHERE id = $1`,
+            `SELECT frag_status, frag_r2_key, frag_error, ifc_uploaded_at ${historyEnabled?', (SELECT version FROM viewer_versions v WHERE v.file_id=revit_files.id AND v.frag_key=revit_files.frag_r2_key) AS version':''} FROM revit_files WHERE id = $1`,
             [req.params.fileId]
         );
         if (fr.rows.length === 0) return res.status(404).json({ error: 'File not found' });
         const r = fr.rows[0];
         res.json({
             status: r.frag_status || 'none',   // none | pending | ready | error
-            hasFrag: !!r.frag_r2_key,
+            hasFrag: !!r.frag_r2_key, version:r.version,
             error: r.frag_error || null,
             ifcUploadedAt: r.ifc_uploaded_at || null
         });
@@ -1679,8 +1695,9 @@ app.get('/web-export/:fileId/frag-url', authenticateToken, async (req, res) => {
         if (!b2Client) return res.status(503).json({ error: 'Storage not configured' });
 
         const fr = await pool.query(
-            `SELECT project_id, frag_r2_key FROM revit_files WHERE id = $1`,
-            [req.params.fileId]
+            req.query.version===undefined ? 'SELECT project_id, frag_r2_key FROM revit_files WHERE id=$1'
+            : 'SELECT f.project_id,v.frag_key AS frag_r2_key FROM viewer_versions v JOIN revit_files f ON f.id=v.file_id WHERE v.file_id=$1 AND v.version=$2',
+            req.query.version===undefined ? [req.params.fileId] : [req.params.fileId,versions.parse(req.query.version)]
         );
         if (fr.rows.length === 0) return res.status(404).json({ error: 'File not found' });
         if (!fr.rows[0].frag_r2_key) return res.status(409).json({ error: 'Fragments not ready' });

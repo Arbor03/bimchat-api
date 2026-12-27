@@ -28,3 +28,27 @@ FOR EACH ROW EXECUTE FUNCTION bimchat_archive.clear_team_seats();
 
 CREATE TABLE IF NOT EXISTS bimchat_archive.project_org(project_id integer PRIMARY KEY REFERENCES public.projects(id) ON DELETE CASCADE, org_id uuid NOT NULL);
 CREATE TABLE IF NOT EXISTS bimchat_archive.org_owners(org_id uuid NOT NULL,email text NOT NULL, PRIMARY KEY(org_id,email));CREATE TABLE IF NOT EXISTS bimchat_archive.notification_reads(email text NOT NULL, notification_id text NOT NULL, PRIMARY KEY(email,notification_id));
+-- Published 3D models. One stable identity per successful upload.
+CREATE TABLE IF NOT EXISTS public.viewer_versions(
+ file_id integer NOT NULL REFERENCES public.revit_files(id) ON DELETE CASCADE,
+ version integer NOT NULL CHECK(version>0), published_at timestamp, publisher text,
+ ifc_key text NOT NULL, frag_key text NOT NULL, mapped integer NOT NULL,
+ PRIMARY KEY(file_id,version), UNIQUE(file_id,ifc_key), UNIQUE(file_id,frag_key)
+);
+CREATE TABLE IF NOT EXISTS public.viewer_elements(
+ file_id integer NOT NULL, version integer NOT NULL,
+ element_id bigint, ifc_guid text, element_name text,
+ FOREIGN KEY(file_id,version) REFERENCES public.viewer_versions(file_id,version) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS viewer_guid ON public.viewer_elements(file_id,version,ifc_guid);
+CREATE INDEX IF NOT EXISTS viewer_element ON public.viewer_elements(file_id,version,element_id);
+WITH seeded AS (
+ INSERT INTO viewer_versions(file_id,version,published_at,ifc_key,frag_key,mapped)
+ SELECT f.id,1,f.ifc_uploaded_at,f.ifc_r2_key,f.frag_r2_key,
+ (SELECT count(*) FROM element_mapping m WHERE m.file_id=f.id)
+ FROM revit_files f WHERE f.frag_status='ready' AND f.ifc_r2_key IS NOT NULL AND f.frag_r2_key IS NOT NULL
+ AND NOT EXISTS(SELECT 1 FROM viewer_versions v WHERE v.file_id=f.id)
+ ON CONFLICT DO NOTHING RETURNING file_id,version
+)
+INSERT INTO viewer_elements SELECT s.file_id,s.version,m.element_id,m.ifc_guid,m.element_name
+FROM seeded s JOIN element_mapping m ON m.file_id=s.file_id;
