@@ -107,6 +107,7 @@ function mount({app,pool,auth,writePool=null,store}){
   }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});res.status(e.status||409).json({error:'Invitation unavailable'})}
   finally{if(c)c.release()}
  })
+ warningRoutes({app,pool,writePool,auth})
  timeRoutes({app,pool,writePool,auth})
  require('./documents.cjs')({app,pool,writePool,auth,load,store})
  const path='/projects/:id/team-access'
@@ -121,6 +122,96 @@ function mount({app,pool,auth,writePool=null,store}){
   }catch(e){res.status(e.status||500).json({error:e.status?e.message:'Access service unavailable'})}
  })
  app.get(path,auth,handle);app.post(path,auth,handle)
+}
+function warningRoutes({app,pool,writePool,auth}){
+ const url='/projects/:id/team-access/warnings'
+ async function handle(req,res){
+  const project=Number(req.params.id),who=norm(req.user.email),cmd=req.method==='POST'?req.body:null
+  const scoped=cmd&&writePool
+  let db,out
+  try{
+   check(Number.isSafeInteger(project)&&project>0&&who)
+   db=scoped||await pool.connect()
+   if(!scoped)await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
+   if(cmd)await db.query('SELECT pg_advisory_xact_lock(193729,$1)',[project])
+   const p=await load(db,project)
+   check(p.members.some(m=>m.email===who))
+   const folders=(await db.query('SELECT id,parent_id,name FROM project_folders WHERE project_id=$1',[project])).rows
+   const tree=(await db.query('SELECT folders FROM bimchat_archive.projects WHERE project_id=$1',[project])).rows[0]?.folders||[]
+   const list=(await db.query('SELECT id,file_name,folder_id FROM revit_files WHERE project_id=$1 ORDER BY file_name,id',[project])).rows
+   const models=[]
+   for(const m of list){
+    const chain=[],seen=new Set()
+    let n=m.folder_id
+    while(n!=null){
+     const part=folders.find(f=>f.id===n)
+     if(!part||seen.has(n)||/[\\/]/.test(part.name)){chain.length=0;break}
+     seen.add(n);chain.unshift(part.name);n=part.parent_id
+    }
+    const folder=m.folder_id==null?'@root':chain.length&&tree.find(f=>f.path===chain.join('/').normalize('NFC'))?.id
+    if(!folder||!policy.allowed(p,who,folder,'view'))continue
+    models.push({id:m.id,name:m.file_name,publish:policy.allowed(p,who,folder,'edit'),review:policy.allowed(p,who,folder,'review'),manage:policy.allowed(p,who,folder,'manage')})
+   }
+   const model=Number(cmd?.model??req.query.model??models[0]?.id)
+   if(!models.length&&!cmd&&!req.query.model)out={models}
+   else{
+    const rights=models.find(m=>m.id===model);check(rights)
+    const params=[project,model]
+    const current=(await db.query('SELECT revision,data FROM bimchat_archive.warning_scans WHERE project_id=$1 AND model=$2 ORDER BY revision DESC LIMIT 1',params)).rows[0]
+    let revision=current?.revision||0
+    let {rows=[],rules={},scan=0}=current?.data||{}
+    if(cmd){
+     check(cmd.revision===revision,'Refresh the warning list.',409)
+     const at=new Date().toISOString(),event={op:cmd.op,at,who}
+     if(cmd.op==='publish'){
+      check(rights.publish&&Array.isArray(cmd.rows)&&cmd.rows.length<=15000)
+      const previous=new Map(rows.map(r=>[r.key,r])),keys=new Set()
+      const seen=new Set((await db.query('SELECT DISTINCT item->>\'key\' AS key FROM bimchat_archive.warning_scans w CROSS JOIN LATERAL jsonb_array_elements(w.data->\'rows\') item WHERE project_id=$1 AND model=$2 AND data->\'event\'->>\'op\'=\'publish\'',params)).rows.map(x=>x.key))
+      const refs=a=>{
+       check(Array.isArray(a)&&a.length<=5000)
+       return a.map(e=>{check(/^-?\d{1,20}$/.test(e.id)&&typeof e.uid==='string'&&e.uid.length<=150&&typeof e.category==='string'&&e.category.length<=250);return {id:String(e.id),uid:e.uid,category:e.category}})
+      }
+      rows=cmd.rows.map(r=>{
+       check(/^[a-f0-9]{64}$/.test(r.key)&&!keys.has(r.key)&&Number.isInteger(r.count)&&r.count>0&&r.count<=100000)
+       check(typeof r.kind==='string'&&/^[a-f0-9-]{36}$/.test(r.kind)&&typeof r.desc==='string'&&r.desc.length<=12000)
+       keys.add(r.key)
+       const old=previous.get(r.key),failing=refs(r.failing),additional=refs(r.additional)
+       const same=old&&old.count===r.count&&old.desc===r.desc&&old.kind===r.kind&&['failing','additional'].every(k=>JSON.stringify(old[k].map(e=>[e.id,e.uid]))===JSON.stringify(r[k].map(e=>[String(e.id),e.uid])))&&!r.invalidated
+       return {key:r.key,kind:r.kind,count:r.count,desc:r.desc,failing,additional,status:same?'Existing':seen.has(r.key)?'Reopened':'New',approval:same?old.approval:null}
+      })
+      scan++
+      event.resolved=[...previous.values()].filter(r=>!keys.has(r.key)).map(r=>({key:r.key,desc:r.desc,count:r.count}))
+     }else{
+      const note=String(cmd.note||'').trim()
+      check(note.length>=1&&note.length<=500&&Array.isArray(cmd.keys)&&cmd.keys.length>0&&cmd.keys.length<=15000)
+      const keys=new Set(cmd.keys),target=rows.filter(r=>keys.has(r.key))
+      check(target.length===cmd.keys.length)
+      Object.assign(event,{note,keys:cmd.keys,descriptions:[...new Set(target.map(r=>r.desc))]})
+      if(cmd.op==='severity'){
+       check(rights.manage&&['Low','Normal','High','Critical'].includes(cmd.level))
+       for(const r of target)rules[r.kind]=cmd.level
+       event.level=cmd.level
+      }else{
+       check(rights.review&&['approve','revoke'].includes(cmd.op))
+       for(const r of target){check(Boolean(r.approval)===(cmd.op==='revoke'));r.approval=cmd.op==='approve'?{at,who,note}:null}
+      }
+     }
+     event.total=rows.reduce((s,r)=>s+r.count,0)
+     event.active=rows.reduce((s,r)=>s+(r.approval?0:r.count),0)
+     event.scan=scan
+     await db.query('INSERT INTO bimchat_archive.warning_scans(project_id,model,revision,data) VALUES($1,$2,$3,$4)',[...params,++revision,{event,scan,rows,rules}])
+    }
+    const history=(await db.query('SELECT revision,data->\'event\' AS event FROM bimchat_archive.warning_scans WHERE project_id=$1 AND model=$2 ORDER BY revision DESC LIMIT 100',params)).rows
+    out={models,model,revision,scan,rows,rules,history}
+   }
+   if(!scoped)await db.query('COMMIT')
+  }catch(e){
+   if(db&&!scoped)await db.query('ROLLBACK').catch(()=>{})
+   return res.status(e.status||409).json({error:'Check model permissions and refresh the latest scan.'})
+  }finally{if(db&&!scoped)db.release()}
+  res.json(out)
+ }
+ app.get(url,auth,handle);app.post(url,auth,handle)
 }
 function timeRoutes({app,pool,writePool,auth}){
  const path='/projects/:id/team-access/time'
