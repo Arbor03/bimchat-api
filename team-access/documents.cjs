@@ -120,7 +120,7 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
        if(cmd.op==='resolve'){check(!m.resolved);m.resolved=event('Resolved',note);m.status='Resolved'}
        if(cmd.op==='close'){check(m.resolved&&(reviewer||m.email===email));m.status='Closed'}
        if(cmd.op==='task'){
-        check(m.visibility!=='Personal'&&Number.isSafeInteger(cmd.task)&&item.binding)
+        check(m.visibility!=='Personal'&&typeof cmd.task==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(cmd.task)&&item.binding)
         check((await db.query('SELECT id FROM tasks WHERE id=$1 AND project_name=$2 AND file_id=$3',[cmd.task,p.name,item.binding.model])).rows.length===1)
         m.task=cmd.task
        }
