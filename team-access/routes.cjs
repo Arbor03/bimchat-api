@@ -66,7 +66,7 @@ async function transact(pool,id,email,cmd,resource=null,scoped=null){
   if(!scoped)await c.query('COMMIT');return body
  }catch(e){if(!scoped)await c.query('ROLLBACK').catch(()=>{});throw e}finally{if(!scoped)c.release()}
 }
-function mount({app,pool,auth,writePool=null}){
+function mount({app,pool,auth,writePool=null,store}){
  app.get('/invitations',auth,async(req,res)=>{
   try{
    const email=norm(req.user.email)
@@ -107,7 +107,7 @@ function mount({app,pool,auth,writePool=null}){
   }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});res.status(e.status||409).json({error:'Invitation unavailable'})}
   finally{if(c)c.release()}
  })
- require('./documents.cjs')({app,pool,writePool,auth,load})
+ require('./documents.cjs')({app,pool,writePool,auth,load,store})
  const path='/projects/:id/team-access'
  async function handle(req,res){
   try{

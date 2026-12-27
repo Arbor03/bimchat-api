@@ -32,7 +32,7 @@ function actions(item,email,can){
    can(item.folder,'manage')||item.assignee===email&&can(item.folder,'edit')
  return permitted?Object.keys(transitions[item.status]):[]
 }
-module.exports=function mountRegister({app,pool,writePool,auth,load}){
+module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
  const path='/projects/:id/team-access/documents'
  async function handle(req,res){
   const id=Number(req.params.id),email=norm(req.user.email),cmd=req.method==='POST'?req.body:null
@@ -66,6 +66,12 @@ module.exports=function mountRegister({app,pool,writePool,auth,load}){
    const getRows=async()=> (await db.query('SELECT data FROM bimchat_archive.documents WHERE project_id=$1 ORDER BY code',[id])).rows.map(x=>x.data)
    let rows=await getRows()
    const event=(action,note='')=>({at:new Date().toISOString(),email,action,note})
+   if(cmd&&['previewSheets','publishSheets','getOutput'].includes(cmd.op)){
+    const pub=require('./publisher.cjs')
+    const data=await (cmd.op==='getOutput'?pub.download:pub.publish)({db,id,email,can,rows,cmd,store,event})
+    if(!scoped)await db.query('COMMIT')
+    return res.json(data)
+   }
    if(cmd){
     if(cmd.op==='create'){
      check(can(cmd.folder,'manage')&&Array.isArray(cmd.items)&&cmd.items.length>0&&cmd.items.length<=500)
@@ -99,7 +105,7 @@ module.exports=function mountRegister({app,pool,writePool,auth,load}){
       if(cmd.op==='Submit for review'){
        check(item.reviewer&&p.members.some(m=>m.email===item.reviewer)&&allowed(p,item.reviewer,item.folder,'review'))
        const outputs=item.links.filter(l=>l.kind==='Output')
-       check(outputs.length&&outputs.every((l,index)=>outputs.slice(index+1).some(k=>k.file===l.file)||files.some(f=>f.id===l.file&&f.version===l.version&&allowed(p,item.reviewer,f.folder,'view'))))
+       check((item.publications?.length||outputs.length)&&outputs.every((l,index)=>outputs.slice(index+1).some(k=>k.file===l.file)||files.some(f=>f.id===l.file&&f.version===l.version&&allowed(p,item.reviewer,f.folder,'view'))))
       }
       item.status=transitions[item.status][cmd.op]
       item.history.push(event(cmd.op,note))
@@ -116,7 +122,7 @@ module.exports=function mountRegister({app,pool,writePool,auth,load}){
      const f=files.find(x=>x.id===l.file)
      return f?{...l,path:f.path,latest:f.version}:{kind:l.kind,action:l.action,at:l.at,email:l.email,path:'Restricted or unavailable'}
     }
-    return {...r,editable:manage&&open,linkable:open&&(manage||r.assignee===email&&can(r.folder,'edit')),actions:actions(r,email,can),links:r.links.map(describe),history:r.history.map(e=>e.file?describe(e):e)}
+    return {...r,downloadable:can(r.folder,'download'),editable:manage&&open,linkable:open&&(manage||r.assignee===email&&can(r.folder,'edit')),actions:actions(r,email,can),links:r.links.map(describe),history:r.history.map(e=>e.file?describe(e):e)}
    })
    result={folders,kinds,files,items:visible,email}
    if(!scoped)await db.query('COMMIT')

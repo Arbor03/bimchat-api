@@ -25,7 +25,10 @@ const rawPool = new Pool({
 
 const pool = require('./product-writer-fences.cjs')({enabled:ownershipEnabled,app,rawPool});
 require('./revit-panel.cjs')(app,rawPool,authenticateToken);
-if (process.env.BIMCHAT_TEAM_ACCESS==='1') require('./team-access/routes.cjs').mount({app,pool:rawPool,auth:authenticateToken,writePool:ownershipEnabled?pool:null});
+if (process.env.BIMCHAT_TEAM_ACCESS==='1') require('./team-access/routes.cjs').mount({app,pool:rawPool,auth:authenticateToken,writePool:ownershipEnabled?pool:null,store:{
+ put:async(Key,Body)=>{await b2Client.send(new PutObjectCommand({Bucket:process.env.B2_BUCKET_NAME,Key,Body,ContentType:'application/octet-stream'}))},
+ get:(Key,name)=>getSignedUrl(b2Client,new GetObjectCommand({Bucket:process.env.B2_BUCKET_NAME,Key,ResponseContentDisposition:"attachment; filename*=UTF-8''"+encodeURIComponent(name).replace(/['()*]/g,x=>'%'+x.charCodeAt(0).toString(16))}),{expiresIn:120})
+}});
 const catalogNotifications = require('./product-catalog-notifications.cjs')({pool:rawPool});
 require('./archive-folders/routes.cjs')({app,pool:rawPool,auth:authenticateToken,enabled:process.env.BIMCHAT_ARCHIVE_FOLDERS==='1',ownershipEnabled});
 app.use(catalogNotifications.middleware);
