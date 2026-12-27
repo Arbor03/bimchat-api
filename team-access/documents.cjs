@@ -81,6 +81,14 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
       await db.query('INSERT INTO bimchat_archive.documents(project_id,id,code,data) VALUES($1,$2,$3,$4)',[id,row.id,row.code.toUpperCase(),row])
      }
     }else{
+     const batch=cmd.op==='issuePackage',outer=cmd
+     const parts=batch?cmd.parts:[cmd]
+     check(Array.isArray(parts)&&parts.length>0&&parts.length<=100)
+     const packId=batch?randomUUID():null,stamp=new Date().toISOString()
+     if(batch)check(parts.length>=2&&new Set(parts.map(x=>x.id)).size===parts.length)
+     let model
+     for(const ref of parts){
+     const cmd=batch?{op:'issue',id:ref.id,revision:ref.revision,version:ref.version,sum:ref.sum,label:outer.label,purpose:outer.purpose}:outer
      const item=rows.find(x=>x.id===cmd.id)
      check(item&&can(item.folder,'view')&&item.revision===cmd.revision)
      const manage=can(item.folder,'manage')
@@ -91,9 +99,10 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
       check(item.reviewer===email&&can(item.folder,'review')&&can(item.folder,'download'))
       const note=clean(cmd.note,500,true)
       if(cmd.op==='mark'){
-       const {x,y,w,h}=cmd
-       check([x,y,w,h].every(n=>Number.isFinite(n)&&n>=0&&n<=1)&&x+w<=1.000001&&y+h<=1.000001&&w>=.005&&h>=.005&&marks.length<1000)
-       item.marks=[...marks,{id:randomUUID(),x,y,w,h,page:1,version:pub.version,sum:pdf.sum,...event('Markup',note)}]
+       const {x,y,w,h,shape='Box',left=false,up=false}=cmd
+       check(['Box','Arrow','Cloud'].includes(shape)&&typeof left==='boolean'&&typeof up==='boolean')
+       check([x,y,w,h].every(n=>Number.isFinite(n)&&n>=0&&n<=1)&&x+w<=1.000001&&y+h<=1.000001&&(shape==='Arrow'?Math.hypot(w,h)>=.01:w>=.005&&h>=.005)&&marks.length<1000)
+       item.marks=[...marks,{id:randomUUID(),x,y,w,h,shape,left,up,page:1,version:pub.version,sum:pdf.sum,...event('Markup',note)}]
       }else{
        const m=marks.find(m=>m.id===cmd.mark&&m.version===pub.version&&m.sum===pdf.sum)
        check(m&&!m.resolved)
@@ -105,7 +114,8 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
       check(manage&&item.status==='Reviewed'&&pdf&&cmd.version===pub.version&&cmd.sum===pdf.sum&&item.kind==='Sheet'&&pub.code===item.code)
       check(item.reviewedRun===pub.run&&!marks.some(m=>m.version===pub.version&&!m.resolved))
       check(/^[A-Z0-9][A-Z0-9._-]*$/.test(label)&&!issues.some(r=>r.label===label||r.version===pub.version))
-      const released={...event('Issued',purpose),label,code:item.code,title:item.title,model:item.binding.model,uid:item.binding.uid,version:pub.version,run:pub.run,reviewer:item.reviewer,entries:pub.entries}
+      if(batch){model??=item.binding.model;check(item.binding.model===model)}
+      const released={...event('Issued',purpose),at:stamp,packId,label,code:item.code,title:item.title,model:item.binding.model,uid:item.binding.uid,version:pub.version,run:pub.run,reviewer:item.reviewer,entries:pub.entries}
       item.issues=[...issues,released];item.status='Issued'
       item.history.push(event('Issued '+label+' · v'+pub.version,purpose))
      }else if(cmd.op==='edit'){
@@ -144,6 +154,7 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
      item.revision++
      const updated=await db.query('UPDATE bimchat_archive.documents SET code=$3,data=$4 WHERE project_id=$1 AND id=$2 AND (data->>\'revision\')::int=$5 RETURNING id',[id,item.id,item.code.toUpperCase(),item,item.revision-1])
      check(updated.rows.length===1)
+     }
     }
     rows=await getRows()
    }
