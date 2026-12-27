@@ -52,3 +52,8 @@ WITH seeded AS (
 )
 INSERT INTO viewer_elements SELECT s.file_id,s.version,m.element_id,m.ifc_guid,m.element_name
 FROM seeded s JOIN element_mapping m ON m.file_id=s.file_id;
+
+CREATE TABLE IF NOT EXISTS bimchat_archive.transmittals(
+ project_id integer NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
+ number text NOT NULL, data jsonb NOT NULL, PRIMARY KEY(project_id,number)
+);

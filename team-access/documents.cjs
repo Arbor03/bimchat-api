@@ -52,7 +52,7 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
    const folders=p.folders.filter(f=>can(f.id,'view')).map(f=>{
     const manage=can(f.id,'manage')
     const eligible=op=>manage?p.members.filter(m=>allowed(p,m.email,f.id,op)).map(m=>m.email):[]
-    return {id:f.id,name:folderName(f),manage,authors:eligible('edit'),reviewers:eligible('review')}
+    return {id:f.id,name:folderName(f),manage,recipients:eligible('download'),authors:eligible('edit'),reviewers:eligible('review')}
    })
    const paths=new Map([['','@root']])
    const tree=(await db.query('SELECT folders FROM bimchat_archive.projects WHERE project_id=$1',[id])).rows[0]?.folders||[]
@@ -67,13 +67,36 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
    const getRows=async()=> (await db.query('SELECT data FROM bimchat_archive.documents WHERE project_id=$1 ORDER BY code',[id])).rows.map(x=>x.data)
    let rows=await getRows()
    const event=(action,note='')=>({at:new Date().toISOString(),email,action,note})
-   if(cmd&&['previewSheets','publishSheets','getOutput','sheetPdf'].includes(cmd.op)){
+   if(cmd&&['checkPlans','bindPlans','previewSheets','publishSheets','getOutput','sheetPdf'].includes(cmd.op)){
     const pub=require('./publisher.cjs')
     const data=await (['getOutput','sheetPdf'].includes(cmd.op)?pub.download:pub.publish)({db,id,email,can,rows,cmd,store,event})
     if(!scoped)await db.query('COMMIT')
     return res.json(data)
    }
-   if(cmd){
+   const deliveries=async()=> (await db.query('SELECT data FROM bimchat_archive.transmittals WHERE project_id=$1 ORDER BY number DESC',[id])).rows.map(x=>x.data)
+   const accessible=(t,who)=>t.parts.every(part=>{
+    const r=rows.find(x=>x.id===part.id)
+    return r&&p.members.some(m=>m.email===who)&&allowed(p,who,r.folder,'view')&&allowed(p,who,r.folder,'download')
+   })
+   if(cmd?.op==='transmit'){
+    const number=clean(cmd.number,48,true).toUpperCase(),purpose=clean(cmd.purpose,240,true),recipient=norm(cmd.recipient)
+    check(/^[A-Z0-9][A-Z0-9_.-]*$/.test(number)&&recipient&&Array.isArray(cmd.parts)&&cmd.parts.length&&cmd.parts.length<=100)
+    check(new Set(cmd.parts.map(a=>a.id)).size===cmd.parts.length)
+    const t={id:randomUUID(),number,recipient,...event('Transmitted',purpose),parts:[]}
+    for(const ref of cmd.parts){
+     const r=rows.find(x=>x.id===ref.id),issue=r?.issues?.at(-1)
+     check(issue&&r.status==='Issued'&&can(r.folder,'manage')&&issue.run===ref.run&&issue.version===ref.version&&issue.label===ref.label&&r.revision===ref.revision)
+     check(!r.marks?.some(m=>m.version===issue.version&&m.visibility!=='Personal'&&m.blocking&&!m.resolved))
+     t.parts.push({id:r.id,code:issue.code,title:issue.title,version:issue.version,run:issue.run,label:issue.label,entries:issue.entries})
+    }
+    check(accessible(t,email)&&accessible(t,recipient))
+    await db.query('INSERT INTO bimchat_archive.transmittals(project_id,number,data) VALUES($1,$2,$3)',[id,number,t])
+   }else if(cmd?.op==='acknowledge'){
+    const t=(await deliveries()).find(x=>x.id===cmd.delivery)
+    check(t&&t.recipient===email&&accessible(t,email)&&!t.receipt)
+    t.receipt=event('Receipt acknowledged')
+    await db.query('UPDATE bimchat_archive.transmittals SET data=$3 WHERE project_id=$1 AND number=$2',[id,t.number,t])
+   }else if(cmd){
     if(cmd.op==='create'){
      check(can(cmd.folder,'manage')&&Array.isArray(cmd.items)&&cmd.items.length>0&&cmd.items.length<=500)
      for(const x of cmd.items){
@@ -187,7 +210,7 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
        check((item.publications?.length||outputs.length)&&outputs.every((l,index)=>outputs.slice(index+1).some(k=>k.file===l.file)||files.some(f=>f.id===l.file&&f.version===l.version&&allowed(p,item.reviewer,f.folder,'view'))))
       }
       item.status=transitions[item.status][cmd.op]
-      item.history.push(event(cmd.op,note))
+      item.history.push({...event(cmd.op,note),version:pub?.version,run:pub?.run,status:item.status})
      }
      item.revision++
      const updated=await db.query('UPDATE bimchat_archive.documents SET code=$3,data=$4 WHERE project_id=$1 AND id=$2 AND (data->>\'revision\')::int=$5 RETURNING id',[id,item.id,item.code.toUpperCase(),item,item.revision-1])
@@ -207,7 +230,8 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
     const taskMembers=annotate&&r.binding&&can(r.folder,'edit')?p.members.filter(a=>allowed(p,a.email,r.folder,'view')).map(a=>a.email):[]
     return {...r,controller,annotate,taskMembers,marks:(r.marks||[]).filter(m=>can(r.folder,'download')&&(m.visibility!=='Personal'||m.email===email)),issuer:manage,downloadable:can(r.folder,'download'),editable:manage&&open,linkable:open&&(manage||r.assignee===email&&can(r.folder,'edit')),actions:actions(r,email,can),links:r.links.map(describe),history:r.history.map(e=>e.file?describe(e):e)}
    })
-   result={folders,kinds,files,items:visible,email}
+   const transmittals=(await deliveries()).filter(t=>(t.email===email||t.recipient===email||t.parts.every(part=>can(rows.find(r=>r.id===part.id)?.folder,'manage')))&&accessible(t,email))
+   result={folders,kinds,files,items:visible,email,transmittals}
    if(!scoped)await db.query('COMMIT')
   }catch(e){
    if(db&&!scoped)await db.query('ROLLBACK').catch(()=>{})

@@ -41,6 +41,20 @@ async function publish({db,id,email,can,rows,cmd,store,event}){
   check(Array.isArray(clouds)&&clouds.length<=500&&clouds.every(c=>valid(c.uid,128)&&valid(c.label,80)&&Object.keys(c).length===2))
   plan.push({page,clouds,uid,code,title,stamp,target:r?.id||null,revision:r?.revision||0,registerCode:r?.code||code,registerTitle:r?.title||title,action:byUid?'Update':byCode?'Link':'Create'})
  }
+ if(['checkPlans','bindPlans'].includes(cmd.op)){
+  for(let i=0;i<plan.length;i++){
+   const s=sheets[i],r=rows.find(x=>x.id===plan[i].target)
+   check(r&&r.id===s.record&&r.code===s.code&&r.title===s.title&&r.kind==='Sheet')
+   if(r.binding){check(r.binding.model===model&&r.binding.uid===s.uid);continue}
+   check(r.status==='Planned'&&r.revision===s.revision&&!r.publications?.length)
+   if(cmd.op==='bindPlans'){
+    r.binding={model,uid:s.uid};r.status='In progress';r.revision++
+    r.history.push(event('Created in Revit','Model '+model+' · '+r.code))
+    check((await db.query("UPDATE bimchat_archive.documents SET data=$3 WHERE project_id=$1 AND id=$2 AND (data->>'revision')::int=$4 RETURNING id",[id,r.id,r,s.revision])).rows.length===1)
+   }
+  }
+  return {linked:cmd.op==='bindPlans',count:plan.length}
+ }
  const preview=hash(JSON.stringify([id,email,model,folder,plan]))
  if(cmd.op==='previewSheets')return {preview,plan}
  check(cmd.confirm===preview)
