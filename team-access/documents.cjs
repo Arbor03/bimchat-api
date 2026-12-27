@@ -94,26 +94,45 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
      const manage=can(item.folder,'manage')
      const pub=item.publications?.at(-1),pdf=pub?.entries.find(e=>e.ext==='pdf')
      const marks=item.marks||=[],issues=item.issues||[]
-     if(['mark','resolve'].includes(cmd.op)){
-      check(pdf&&cmd.sum===pdf.sum&&cmd.version===pub.version&&item.status==='In review')
-      check(item.reviewer===email&&can(item.folder,'review')&&can(item.folder,'download'))
-      const note=clean(cmd.note,500,true)
+     if(['mark','resolve','flag','share','progress','close','reply','verify','task'].includes(cmd.op)){
+      check(item.kind==='Sheet'&&pdf&&cmd.sum===pdf.sum&&cmd.version===pub.version&&!['Issued','Reviewed'].includes(item.status))
+      const reviewer=item.reviewer===email&&can(item.folder,'review')
+      check(can(item.folder,'download')&&(reviewer||can(item.folder,'edit')||manage))
+      const note=clean(cmd.note,500,['reply','mark','resolve'].includes(cmd.op))
+      let m
       if(cmd.op==='mark'){
-       const {x,y,w,h,shape='Box',left=false,up=false}=cmd
-       check(['Box','Arrow','Cloud'].includes(shape)&&typeof left==='boolean'&&typeof up==='boolean')
-       check([x,y,w,h].every(n=>Number.isFinite(n)&&n>=0&&n<=1)&&x+w<=1.000001&&y+h<=1.000001&&(shape==='Arrow'?Math.hypot(w,h)>=.01:w>=.005&&h>=.005)&&marks.length<1000)
-       item.marks=[...marks,{id:randomUUID(),x,y,w,h,shape,left,up,page:1,version:pub.version,sum:pdf.sum,...event('Markup',note)}]
+       const {x,y,w,h,shape='Box',left=false,up=false,visibility='Shared',blocking=false,priority='Normal',points=[],due='',assignee=''}=cmd
+       check(['Shared','Personal'].includes(visibility)&&typeof blocking==='boolean'&&(!blocking||reviewer&&visibility==='Shared'))
+       check(['Low','Normal','High'].includes(priority)&&(!due||typeof due==='string'&&/^\d{4}-\d\d-\d\d$/.test(due)&&Number.isFinite(Date.parse(due))))
+       check(!assignee||visibility==='Shared'&&p.members.some(a=>a.email===assignee&&allowed(p,a.email,item.folder,'download')))
+       check(['Box','Arrow','Cloud','Text','Freehand'].includes(shape)&&typeof left==='boolean'&&typeof up==='boolean')
+       const unit=n=>Number.isFinite(n)&&n>=0&&n<=1
+       check([x,y,w,h].every(unit)&&x+w<=1.000001&&y+h<=1.000001&&(['Arrow','Freehand'].includes(shape)?Math.hypot(w,h)>=.01:w>=.005&&h>=.005)&&marks.filter(a=>a.version===pub.version).length<1000)
+       check(Array.isArray(points)&&(shape==='Freehand'?points.length>=2&&points.length<=256&&points.every(q=>Array.isArray(q)&&q.length===2&&q.every(unit)&&q[0]>=x-1e-6&&q[0]<=x+w+1e-6&&q[1]>=y-1e-6&&q[1]<=y+h+1e-6):!points.length))
+       m={id:randomUUID(),x,y,w,h,shape,left,up,points,priority,due,assignee,category:clean(cmd.category,60),visibility,blocking,status:'Open',page:1,version:pub.version,sum:pdf.sum,...event('Markup',note)}
+       item.marks=[...marks,m]
       }else{
-       const m=marks.find(m=>m.id===cmd.mark&&m.version===pub.version&&m.sum===pdf.sum)
-       check(m&&!m.resolved)
-       m.resolved=event('Resolved',note)
+       m=marks.find(m=>m.id===cmd.mark&&m.version===pub.version&&m.sum===pdf.sum)
+       check(m&&(m.visibility!=='Personal'||m.email===email)&&m.status!=='Closed')
+       if(cmd.op==='share'){check(m.visibility==='Personal');m.visibility='Shared'}
+       if(cmd.op==='flag'){check(!m.resolved&&reviewer&&m.visibility!=='Personal'&&typeof cmd.blocking==='boolean');m.blocking=cmd.blocking}
+       if(cmd.op==='progress'){check(!m.resolved);m.status='In Progress'}
+       if(cmd.op==='resolve'){check(!m.resolved);m.resolved=event('Resolved',note);m.status='Resolved'}
+       if(cmd.op==='close'){check(m.resolved&&(reviewer||m.email===email));m.status='Closed'}
+       if(cmd.op==='task'){
+        check(m.visibility!=='Personal'&&Number.isSafeInteger(cmd.task)&&item.binding)
+        check((await db.query('SELECT id FROM tasks WHERE id=$1 AND project_name=$2 AND file_id=$3',[cmd.task,p.name,item.binding.model])).rows.length===1)
+        m.task=cmd.task
+       }
+       if(cmd.op==='verify'){check(m.verify);m.verify=false}
+       m.events=[...(m.events||[]),event(cmd.op==='flag'?(m.blocking?'Blocking':'Non-blocking'):cmd.op,note)]
       }
-      item.history.push(event((cmd.op==='mark'?'Markup':'Resolved')+' · v'+pub.version,note))
+      if(m.visibility!=='Personal')item.history.push(event(cmd.op+' · v'+pub.version))
      }else if(cmd.op==='issue'){
       const label=clean(cmd.label,24,true).toUpperCase(),purpose=clean(cmd.purpose,140,true)
       check(manage&&item.status==='Reviewed'&&pdf&&cmd.version===pub.version&&cmd.sum===pdf.sum&&item.kind==='Sheet'&&pub.code===item.code)
       check(pub.stamp===label)
-      check(item.reviewedRun===pub.run&&!marks.some(m=>m.version===pub.version&&!m.resolved))
+      check(item.reviewedRun===pub.run&&!marks.some(m=>m.version===pub.version&&m.visibility!=='Personal'&&m.blocking===true&&!m.resolved))
       check(/^[A-Z0-9][A-Z0-9._-]*$/.test(label)&&!issues.some(r=>r.label===label||r.version===pub.version))
       if(batch){model??=item.binding.model;check(item.binding.model===model)}
       const released={...event('Issued',purpose),at:stamp,packId,stamp:pub.stamp,label,code:item.code,title:item.title,model:item.binding.model,uid:item.binding.uid,version:pub.version,run:pub.run,reviewer:item.reviewer,entries:pub.entries}
@@ -140,7 +159,7 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
       check(actions(item,email,can).includes(cmd.op))
       const note=clean(cmd.note,500,cmd.op==='Request changes')
       if(cmd.op==='Complete review'){
-       check(!marks.some(m=>m.version===pub?.version&&!m.resolved))
+       check(!marks.some(m=>m.version===pub?.version&&m.visibility!=='Personal'&&m.blocking===true&&!m.resolved))
        item.reviewedRun=pub?.run||null
       }
       if(cmd.op==='Submit for review'){
@@ -165,7 +184,9 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
      const f=files.find(x=>x.id===l.file)
      return f?{...l,path:f.path,latest:f.version}:{kind:l.kind,action:l.action,at:l.at,email:l.email,path:'Restricted or unavailable'}
     }
-    return {...r,issuer:manage,downloadable:can(r.folder,'download'),editable:manage&&open,linkable:open&&(manage||r.assignee===email&&can(r.folder,'edit')),actions:actions(r,email,can),links:r.links.map(describe),history:r.history.map(e=>e.file?describe(e):e)}
+    const controller=r.reviewer===email&&can(r.folder,'review')
+    const annotate=can(r.folder,'download')&&(manage||controller||can(r.folder,'edit'))&&!['Issued','Reviewed'].includes(r.status)
+    return {...r,controller,annotate,marks:(r.marks||[]).filter(m=>can(r.folder,'download')&&(m.visibility!=='Personal'||m.email===email)),issuer:manage,downloadable:can(r.folder,'download'),editable:manage&&open,linkable:open&&(manage||r.assignee===email&&can(r.folder,'edit')),actions:actions(r,email,can),links:r.links.map(describe),history:r.history.map(e=>e.file?describe(e):e)}
    })
    result={folders,kinds,files,items:visible,email}
    if(!scoped)await db.query('COMMIT')

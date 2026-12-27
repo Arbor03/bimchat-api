@@ -36,7 +36,10 @@ async function publish({db,id,email,can,rows,cmd,store,event}){
   check(!byCode||byCode===byUid||(!byCode.binding&&!byUid))
   const r=byUid||byCode
   if(r)check(r.kind==='Sheet'&&r.folder===folder&&['Planned','In progress','Changes requested'].includes(r.status))
-  plan.push({uid,code,title,stamp,target:r?.id||null,revision:r?.revision||0,registerCode:r?.code||code,registerTitle:r?.title||title,action:byUid?'Update':byCode?'Link':'Create'})
+  const {page=null,clouds=[]}=sheet
+  check(!page||Array.isArray(page)&&page.length===2&&page.every(n=>Number.isFinite(n)&&n>0&&n<100000))
+  check(Array.isArray(clouds)&&clouds.length<=500&&clouds.every(c=>valid(c.uid,128)&&valid(c.label,80)&&Object.keys(c).length===2))
+  plan.push({page,clouds,uid,code,title,stamp,target:r?.id||null,revision:r?.revision||0,registerCode:r?.code||code,registerTitle:r?.title||title,action:byUid?'Update':byCode?'Link':'Create'})
  }
  const preview=hash(JSON.stringify([id,email,model,folder,plan]))
  if(cmd.op==='previewSheets')return {preview,plan}
@@ -44,7 +47,7 @@ async function publish({db,id,email,can,rows,cmd,store,event}){
  const assets=new Map(),updates=[]
  let size=0
  for(const [i,sheet] of sheets.entries()){
-  const {uid,code,title,stamp,target}=plan[i]
+  const {uid,code,title,stamp,target,page,clouds}=plan[i]
   check(Array.isArray(sheet.files)&&sheet.files.length>0&&sheet.files.length<=12)
   const entries=[],seen=new Set()
   for(const f of sheet.files){
@@ -64,11 +67,16 @@ async function publish({db,id,email,can,rows,cmd,store,event}){
   entries.sort((a,b)=>a.name.localeCompare(b.name))
   const r=rows.find(x=>x.id===target)||{id:randomUUID(),code,title,folder,kind:'Sheet',discipline:'',pack:'',assignee:email,reviewer:'',due:'',status:'Planned',links:[],revision:0,history:[event('Created by Publisher')]}
   const prior=r.publications||[]
-  const run=hash(JSON.stringify([model,uid,code,title,stamp,entries]))
+  const run=hash(JSON.stringify([model,uid,code,title,stamp,entries,...(page||clouds.length?[page,clouds]:[])]))
   if(prior.at(-1)?.run===run){updates.push({code:r.code,version:prior.length,unchanged:true});continue}
   const version=prior.length+1
   r.binding={model,uid}
-  r.publications=[...prior,{version,run,code,title,stamp,entries,...event('Published')}]
+  const pdf=entries.find(e=>e.ext==='pdf'),last=prior.at(-1)
+  const active=(r.marks||[]).filter(m=>m.version===last?.version&&!m.resolved)
+  check(!active.length||pdf,'Publish PDF to carry open comments',400)
+  if(active.length)r.marks.push(...active.map(m=>({...m,version,sum:pdf.sum,originVersion:m.originVersion||m.version,carriedFrom:m.version,
+    verify:!!m.verify||!page||!last.page||page.some((n,i)=>Math.abs(n-last.page[i])>.5)})))
+  r.publications=[...prior,{version,run,page,clouds,code,title,stamp,entries,...event('Published')}]
   if(r.status==='Planned')r.status='In progress'
   r.revision++
   r.history.push(event('Published v'+version,code+' · '+entries.map(e=>e.ext.toUpperCase()).join(' / ')))
