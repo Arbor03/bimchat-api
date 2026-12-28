@@ -325,7 +325,7 @@
   },
   {
     "path": "team-access/routes.cjs",
-    "sha256": "5BA4DE59A50ED313506FB5EF1568D31B470A9764201885C3428935D41DBC4824"
+    "sha256": "2CA7DF5A82F3C2F5FD4D060C400CFF2ED2D3BE4566D1B175AEDA12B029122FD2"
   },
   {
     "path": "team-access/policy.cjs",

@@ -215,7 +215,8 @@ function quantityRoutes({app,pool,writePool,auth}){
    if(db&&!scoped)await db.query('ROLLBACK').catch(()=>{})
    return res.status(e.status||409).json({error:e.status?e.message:'Could not access quantity data. Refresh and retry.'})
   }finally{if(db&&!scoped)db.release()}
-  res.set('Cache-Control','no-store').json(out)
+  if(!scoped)res.set('Cache-Control','no-store')
+  res.json(out)
  }
  app.get(url,auth,handle);app.post(url,auth,handle)
 }
