@@ -130,13 +130,46 @@ function mount({app,pool,auth,writePool=null,store}){
    if(write){
     check(admin&&policy.allowed(p,email,'@root','manage'))
     check(req.body?.revision===revision,'Configuration changed. Reload first.',409)
+    if(Object.hasOwn(req.body,'schedule')){
+     const schedule=req.body.schedule
+     const valid=v=>check(v,'Invalid dates, links or dependencies in project plan.',400)
+     valid(Array.isArray(schedule)&&schedule.length<=250)
+     const ids=new Set(),tasks=new Set(),docs=new Set()
+     const date=v=>typeof v==='string'&&/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().startsWith(v)
+     const clean=schedule.map(item=>{
+      valid(item&&typeof item==='object')
+      const {key,title,start,end,kind,after,owner,task,document,percent}=item
+      valid(typeof key==='string'&&/^[a-zA-Z0-9_-]{1,60}$/.test(key)&&!ids.has(key))
+      ids.add(key)
+      valid(typeof title==='string'&&title.trim()&&title.length<=120&&!/[\x00-\x1f]/.test(title))
+      valid(date(start)&&date(end)&&end>=start&&['Activity','Deliverable','Milestone'].includes(kind))
+      valid(kind!=='Milestone'||start===end)
+      valid(kind!=='Deliverable'||document)
+      valid(Number.isInteger(percent)&&percent>=0&&percent<=100&&(kind!=='Milestone'||[0,100].includes(percent)))
+      valid(typeof after==='string'&&typeof owner==='string'&&(!owner||p.members.some(m=>m.email===owner)))
+      for(const ref of [task,document])valid(typeof ref==='string'&&ref.length<=128)
+      if(task)tasks.add(task)
+      if(document)docs.add(document)
+      return {key,title:title.trim(),start,end,kind,after,owner,task,document,percent:task||document?0:percent}
+     })
+     for(const x of clean)if(x.after)valid(clean.some(y=>y.key===x.after&&y.end<x.start))
+     if(tasks.size){
+      const found=await db.query('SELECT id FROM tasks WHERE project_name=$1 AND id::text=ANY($2::text[])',[p.name,[...tasks]])
+      valid(found.rows.length===tasks.size)
+     }
+     if(docs.size){
+      const found=await db.query('SELECT id FROM bimchat_archive.documents WHERE project_id=$1 AND id::text=ANY($2::text[])',[id,[...docs]])
+      valid(found.rows.length===docs.size)
+     }
+     config={...config,schedule:clean}
+    }else{
     const {rules,phases,currency}=req.body
     const ok=v=>check(v,'Check phase dates, budgets and rules.',400)
     const label=v=>typeof v==='string'&&v.trim()&&v.length<=160&&!/[\x00-\x1f]/.test(v)
     const date=v=>typeof v==='string'&&/^\d{4}-\d\d-\d\d$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().startsWith(v)
     ok(Array.isArray(rules)&&rules.length<=100&&Array.isArray(phases)&&phases.length<=100&&typeof currency==='string'&&/^[A-Z]{3}$/.test(currency))
     const amount=n=>Number.isFinite(n)&&n>=0&&n<=1e8
-    config={currency,rules:rules.map(({category,key,op,value,severity})=>{
+    config={...config,currency,rules:rules.map(({category,key,op,value,severity})=>{
      ok(label(category)&&label(key)&&['Required','Equals','Contains','Min','Max'].includes(op)&&['Error','Warning'].includes(severity))
      ok(typeof value==='string'&&(op==='Required'||label(value))&&(!['Min','Max'].includes(op)||Number.isFinite(+value)))
      return {category,key,op,value:op==='Required'?'':value,severity}
@@ -145,9 +178,15 @@ function mount({app,pool,auth,writePool=null,store}){
      return {name,start,end,hours,rate}
     }).sort((a,b)=>a.start.localeCompare(b.start))}
     ok(config.phases.every((x,i,a)=>!i||x.start>a[i-1].end))
+    }
     await db.query('INSERT INTO bimchat_archive.project_controls(project_id,revision,config) VALUES($1,$2,$3) ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision,config=excluded.config',[id,++revision,config])
    }
    result={revision,admin,rules:config.rules,...(admin?{phases:config.phases,currency:config.currency}:{})}
+   if(req.query?.planning==='1'){
+    const schedule=config.schedule||[]
+    result.schedule=admin?schedule:schedule.map(({key,title,start,end,kind,after})=>({key,title,start,end,kind,after}))
+    if(admin)result.people=p.members.map(m=>m.email)
+   }
    if(!scoped)await db.query('COMMIT')
   }catch(e){
    if(db&&!scoped)await db.query('ROLLBACK').catch(()=>{})
