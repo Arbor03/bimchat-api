@@ -1,12 +1,12 @@
 {
-  "utc": "2026-12-28T12:49:40.812Z",
+  "utc": "2026-12-28T13:29:00.813Z",
   "status": "team_access_aed10",
   "oldBuild": "A534B32057308DC1CEBCC3F14B202E63A47449C42AE9F52BBDE95A88E1748BFB",
   "newBuild": "BD3339E57684413F9A51C08B5CAE366DF6D1B66DFC9A4ECD396502AEA0B7C851",
   "oldAddin": "A19F17F7BC69D7AA8EB8429675F292106236926274B57B56EE09941060FB4AD6",
   "newAddin": "FB5D417DAA454A2C38BD8C5436E2E1574BA986B1913193B8BDCE52DB126FCC96",
-  "oldDigest": "CC4DA669ECBD7E98ADD0ADFF83F263B4ECEDCADD3D08392C435401B59050196B",
-  "newDigest": "6293F8A88334005D47ABECEEADF5D91A4FD19E4EBE88811997AC9722FB939AB5",
+  "oldDigest": "6293F8A88334005D47ABECEEADF5D91A4FD19E4EBE88811997AC9722FB939AB5",
+  "newDigest": "38F607987701EF0F76D11B9729BDD4950CA0536B4ED8572A33B985A97AC2C999",
   "driverChanged": false,
   "limits": [
     "Uncertain non-SLOG mutations spanning session expiry still stop for reconciliation; no arbitrary-outage guarantee"
@@ -99,12 +99,12 @@
     },
     {
       "path": "ownership-review.json",
-      "sha256": "C7A32D2F17E56D835B580FC6DF30394A1A5B52ED80606569B3118E40C7BE6DF5",
+      "sha256": "E3E679FF2A3C339C714FECD426615FEEA4C3A14D8375B8250F9A35471F621060",
       "bytes": 1039
     },
     {
       "path": "ownership-writer-inventory.json",
-      "sha256": "2F1D2D931613B8B0C03F9C9E8DA64A3E6FFC1A7CCB53D810F0E89A95A51EE5A4",
+      "sha256": "A69EE0EE751B5EF33B7B71AF5E138E917BC608AF8C48C051620D3B1B8F774015",
       "bytes": 12377
     },
     {
@@ -568,8 +568,8 @@
     },
     {
       "path": "team-access/routes.cjs",
-      "sha256": "AD75BDD24B88B88F34ADDA15162AC3E6EAB4DC459D2E205154A7CF2943BC8DDE",
-      "bytes": 41234
+      "sha256": "11E7C5A78B606B95289BD2896C451D5C61726A850446215C9850FADD6C2730DF",
+      "bytes": 44941
     },
     {
       "path": "team-access/policy.cjs",
@@ -577,7 +577,8 @@
     },
     {
       "path": "team-access/schema.sql",
-      "sha256": "D9056CE8377885F6CBA1A0AEFDE10339C2949357F6661DC896F900176B0664D2"
+      "sha256": "8FAC6E98EECC7234F0B18FCA48DE5F8E9C0E2E3C95E1F10E4BDD5AAC7A07D074",
+      "bytes": 5639
     },
     {
       "path": "team-access/migrate.cjs",
@@ -611,8 +612,8 @@
       "bytes": 2243
     }
   ],
-  "databaseMigration": null,
-  "serverBehaviorChanged": false,
+  "databaseMigration": "team-access/schema.sql (add project_controls)",
+  "serverBehaviorChanged": true,
   "clientBehaviorChanged": true,
   "requiredDriverByComputer": {
     "DESKTOP-PAKPR35": "2E1C12BFC75B90165BD192A49F763DF146FB4F7376941B28D348B9657428AFAB",

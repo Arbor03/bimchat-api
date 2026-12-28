@@ -112,6 +112,50 @@ function mount({app,pool,auth,writePool=null,store}){
  quantityRoutes({app,pool,writePool,auth})
  estimateRoutes({app,pool,writePool,auth,store})
  timeRoutes({app,pool,writePool,auth})
+ const control='/projects/:id/team-access/controls'
+ async function controls(req,res){
+  const id=Number(req.params.id),email=norm(req.user.email),write=req.method==='POST'
+  const scoped=write&&writePool
+  let db,result
+  try{
+   check(Number.isSafeInteger(id)&&id>0&&email)
+   db=scoped||await pool.connect()
+   if(!scoped)await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
+   if(write)await db.query('SELECT pg_advisory_xact_lock(193729,$1)',[id])
+   const p=await load(db,id),member=p.members.find(m=>m.email===email)
+   check(member&&policy.allowed(p,email,'@root','view'))
+   const admin=!!member.admin
+   const row=(await db.query('SELECT revision,config FROM bimchat_archive.project_controls WHERE project_id=$1',[id])).rows[0]
+   let revision=row?.revision||0,config=row?.config||{rules:[],phases:[],currency:'EUR'}
+   if(write){
+    check(admin&&policy.allowed(p,email,'@root','manage'))
+    check(req.body?.revision===revision,'Configuration changed. Reload first.',409)
+    const {rules,phases,currency}=req.body
+    const ok=v=>check(v,'Check phase dates, budgets and rules.',400)
+    const label=v=>typeof v==='string'&&v.trim()&&v.length<=160&&!/[\x00-\x1f]/.test(v)
+    const date=v=>typeof v==='string'&&/^\d{4}-\d\d-\d\d$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().startsWith(v)
+    ok(Array.isArray(rules)&&rules.length<=100&&Array.isArray(phases)&&phases.length<=100&&typeof currency==='string'&&/^[A-Z]{3}$/.test(currency))
+    const amount=n=>Number.isFinite(n)&&n>=0&&n<=1e8
+    config={currency,rules:rules.map(({category,key,op,value,severity})=>{
+     ok(label(category)&&label(key)&&['Required','Equals','Contains','Min','Max'].includes(op)&&['Error','Warning'].includes(severity))
+     ok(typeof value==='string'&&(op==='Required'||label(value))&&(!['Min','Max'].includes(op)||Number.isFinite(+value)))
+     return {category,key,op,value:op==='Required'?'':value,severity}
+    }),phases:phases.map(({name,start,end,hours,rate})=>{
+     ok(label(name)&&date(start)&&date(end)&&start<=end&&Date.parse(end)-Date.parse(start)<=365*86400000&&amount(hours)&&amount(rate))
+     return {name,start,end,hours,rate}
+    }).sort((a,b)=>a.start.localeCompare(b.start))}
+    ok(config.phases.every((x,i,a)=>!i||x.start>a[i-1].end))
+    await db.query('INSERT INTO bimchat_archive.project_controls(project_id,revision,config) VALUES($1,$2,$3) ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision,config=excluded.config',[id,++revision,config])
+   }
+   result={revision,admin,rules:config.rules,...(admin?{phases:config.phases,currency:config.currency}:{})}
+   if(!scoped)await db.query('COMMIT')
+  }catch(e){
+   if(db&&!scoped)await db.query('ROLLBACK').catch(()=>{})
+   return res.status(e.status||409).json({error:e.status?e.message:'Project controls unavailable'})
+  }finally{if(db&&!scoped)db.release()}
+  res.json(result)
+ }
+ app.get(control,auth,controls);app.post(control,auth,controls)
  require('./documents.cjs')({app,pool,writePool,auth,load,store})
  const path='/projects/:id/team-access'
  async function handle(req,res){
@@ -265,12 +309,18 @@ function issueRoutes({app,pool,writePool,auth}){
    let changed=null
    if(cmd){
     let issue,action,note=''
-    if(cmd.op==='create'){
-     ok(Array.isArray(cmd.pair)&&cmd.pair.length===2&&cmd.pair[0]?.file!==cmd.pair[1]?.file&&Number.isFinite(cmd.volume)&&cmd.volume>0)
+    if(cmd.op==='create'||cmd.op==='bcf'){
+     const imported=cmd.op==='bcf'
+     ok(Array.isArray(cmd.pair)&&cmd.pair.length===2&&cmd.pair[0]?.file!==cmd.pair[1]?.file&&(imported||Number.isFinite(cmd.volume)&&cmd.volume>0))
      const pair=[]
      for(const a of cmd.pair){
       ok(Number.isInteger(a?.file)&&Number.isInteger(a.version)&&typeof a.guid==='string'&&/^[A-Za-z0-9_$]{22}$/.test(a.guid))
       check(can(a,'view'))
+      if(imported){
+       check(can(a,'edit'))
+       const latest=(await db.query('SELECT max(version) AS v FROM viewer_versions WHERE file_id=$1',[a.file])).rows[0]?.v
+       check(latest&&latest===a.version,'Update the model versions and retry.',409)
+      }
       const ids=(await db.query('SELECT element_id,element_name FROM viewer_elements WHERE file_id=$1 AND version=$2 AND ifc_guid=$3 LIMIT 2',[a.file,a.version,a.guid])).rows
       check(ids.length===1&&Number(ids[0].element_id)>0,'No unique Revit mapping for this version.',409)
       pair.push({file:a.file,version:a.version,guid:a.guid,element:Number(ids[0].element_id),name:ids[0].element_name||'Element'})
@@ -285,17 +335,25 @@ function issueRoutes({app,pool,writePool,auth}){
      const title=clean(cmd.title,240),priority=cmd.priority||'Normal',task=uuid()
      ok(['Normal','High','Low'].includes(priority))
      await require('./gate.cjs').guard(db,{method:'POST',route:{path:'/tasks'},user:{email:who},body:{project_name:p.name,file_id:target.file,assignee}})
-     issue={id:uuid(),key,title,task,volume:cmd.volume,pair,target:target.file,createdBy:who,createdAt:now,camera:camera(cmd.camera),history:[],revision:0,accepted:false}
+     issue={id:uuid(),key,title,task,volume:imported?null:cmd.volume,pair,target:target.file,createdBy:who,createdAt:now,camera:imported?null:camera(cmd.camera),history:[],revision:0,accepted:false}
      await db.query("INSERT INTO tasks(id,project_name,description,assignee,created_by,element_id,element_name,view_name,status,file_id,priority) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'Open',$9,$10)",[task,p.name,'[3D Issue] '+title,assignee,who,target.element,target.name,'BIMChat_'+task.slice(0,8),target.file,priority])
      await db.query("INSERT INTO notifications(id,type,message,created_by,task_id,project_name) VALUES ($1,'NewTask',$2,$3,$4,$5)",[uuid(),'New 3D issue · '+title,who,task,p.name])
      action='Created'
+     if(imported){
+      issue.geometry={at:now,status:'Unverified',versions:pair.map(a=>a.version),volume:null}
+      action='Imported BCF';note=clean(cmd.note,300)
+     }
      issues.unshift(issue)
     }else{
      issue=issues.find(i=>i.id===cmd.id)
      check(issue)
      check(issue.revision===cmd.revision,'Issue changed. Refresh the list.',409)
      const target=issue.pair.find(a=>a.file===issue.target)
-     if(['transfer','progress','close'].includes(cmd.op)){
+     if(cmd.op==='bcfNote'){
+      check(issue.pair.every(a=>can(a,'edit')))
+      note=clean(cmd.note,300);action='Imported BCF'
+      check(!issue.history.some(h=>h.action===action&&h.note===note),'Already imported.',409)
+     }else if(['transfer','progress','close'].includes(cmd.op)){
       check(issue.pair.every(a=>can(a,'review'))&&!issue.accepted&&issue.management!=='Closed','Review permission and an open issue required.',403)
       note=clean(cmd.note,300)
       const task=(await db.query('SELECT status,assignee FROM tasks WHERE id=$1 AND file_id=$2 AND project_name=$3 FOR UPDATE',[issue.task,issue.target,p.name])).rows[0]
