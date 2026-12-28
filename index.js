@@ -1635,7 +1635,11 @@ app.post('/web-export/:fileId/confirm', authenticateToken, async (req, res) => {
             const save=db=>versions.publish(db,fileId,r2Key,Array.isArray(mapping)?mapping:[],req.user.email,
                 (id,key)=>runCoordinatedFragConversion(id,key,db));
             const saved=ownershipEnabled ? await save(pool) : await require('./scoped-api-v11/coordinator.cjs').transaction(rawPool,save);
-            if(refreshRegister)res.once('finish',()=>setImmediate(refreshRegister))
+            // The Ownership bridge buffers res until COMMIT. Express keeps the
+            // actual HTTP response on req.res, which emits finish after that commit.
+            if(refreshRegister) (req.res || res).once('finish',()=>{
+                if((req.res || res).statusCode < 400)setImmediate(refreshRegister)
+            })
             return res.json({success:true,count:saved.mapped,version:saved.version,viewerReady:true});
         }
         if (r2Key) {
