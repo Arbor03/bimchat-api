@@ -108,6 +108,7 @@ function mount({app,pool,auth,writePool=null,store}){
   finally{if(c)c.release()}
  })
  warningRoutes({app,pool,writePool,auth})
+ quantityRoutes({app,pool,writePool,auth})
  timeRoutes({app,pool,writePool,auth})
  require('./documents.cjs')({app,pool,writePool,auth,load,store})
  const path='/projects/:id/team-access'
@@ -122,6 +123,101 @@ function mount({app,pool,auth,writePool=null,store}){
   }catch(e){res.status(e.status||500).json({error:e.status?e.message:'Access service unavailable'})}
  })
  app.get(path,auth,handle);app.post(path,auth,handle)
+}
+function quantityRoutes({app,pool,writePool,auth}){
+ const url='/projects/:id/team-access/quantities'
+ async function handle(req,res){
+  const project=Number(req.params.id),who=norm(req.user.email),cmd=req.method==='POST'?req.body:null
+  const scoped=cmd&&writePool
+  let db,out
+  try{
+   check(Number.isSafeInteger(project)&&project>0&&who)
+   db=scoped||await pool.connect()
+   if(!scoped)await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
+   if(cmd)await db.query('SELECT pg_advisory_xact_lock(193729,$1)',[project])
+   const p=await load(db,project)
+   check(p.members.some(m=>m.email===who))
+   const folders=(await db.query('SELECT id,parent_id,name FROM project_folders WHERE project_id=$1',[project])).rows
+   const tree=(await db.query('SELECT folders FROM bimchat_archive.projects WHERE project_id=$1',[project])).rows[0]?.folders||[]
+   const list=(await db.query('SELECT id,file_name,folder_id FROM revit_files WHERE project_id=$1 ORDER BY file_name,id',[project])).rows
+   const models=[]
+   for(const m of list){
+    const chain=[],seen=new Set()
+    let n=m.folder_id
+    while(n!=null){
+     const part=folders.find(f=>f.id===n)
+     if(!part||seen.has(n)||/[\\/]/.test(part.name)){chain.length=0;break}
+     seen.add(n);chain.unshift(part.name);n=part.parent_id
+    }
+    const folder=m.folder_id==null?'@root':chain.length&&tree.find(f=>f.path===chain.join('/').normalize('NFC'))?.id
+    if(!folder||!policy.allowed(p,who,folder,'view'))continue
+    models.push({id:m.id,name:m.file_name,publish:policy.allowed(p,who,folder,'edit'),review:policy.allowed(p,who,folder,'review'),manage:policy.allowed(p,who,folder,'manage')})
+   }
+   const model=Number(cmd?.model??req.query.model??models[0]?.id)
+   if(!models.length&&!cmd&&!req.query.model)out={models}
+   else{
+    const rights=models.find(m=>m.id===model);check(rights)
+    const params=[project,model]
+    const latest=(await db.query('SELECT model,max(revision) AS revision FROM bimchat_archive.quantity_versions WHERE project_id=$1 GROUP BY model',[project])).rows
+    for(const m of models)m.version=latest.find(v=>v.model===m.id)?.revision||0
+    let revision=Number(!cmd&&req.query.version||rights.version)
+    check(Number.isSafeInteger(revision)&&revision>=0)
+    let data=revision?(await db.query('SELECT data FROM bimchat_archive.quantity_versions WHERE project_id=$1 AND model=$2 AND revision=$3',[...params,revision])).rows[0]?.data:{prices:[]}
+    check(data,'Missing quantity version',404)
+    if(cmd){
+     check(cmd.revision===revision,'Refresh to load the latest version.',409)
+     const ok=b=>check(b,'Invalid quantity data.',400)
+     const str=(x,n=400)=>typeof x==='string'&&x.length<=n&&!x.includes('\0')
+     const num=x=>Number.isFinite(x)&&Math.abs(x)<1e20
+     const validMap=v=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.entries(v).every(([k,x])=>str(k)&&!['prototype','constructor','__proto__'].includes(k)&&(x===null||num(x)))
+     if(cmd.op==='prices'){
+      check(rights.manage&&data.book)
+      ok(Array.isArray(cmd.prices)&&cmd.prices.length<=5000)
+      const seen=new Set()
+      for(const x of cmd.prices){
+       ok(str(x.code,80)&&x.code.trim()&&!seen.has(x.code)&&str(x.name)&&str(x.unit,30)&&x.unit.trim()&&str(x.currency,10)&&x.currency.trim()&&num(x.rate)&&x.rate>=0&&str(x.edition,128))
+       seen.add(x.code)
+      }
+      data.prices=cmd.prices
+     }else{
+      check(rights.publish&&(cmd.op==='publish'||cmd.op==='rules'&&data.book))
+      let b=cmd.book
+      ok(b?.version===2&&Array.isArray(b.sets)&&b.sets.length&&Number.isInteger(b.index)&&b.sets[b.index]&&JSON.stringify(b).length<=60000)
+      if(cmd.op==='publish'){
+       const snap=cmd.snapshot
+       ok(Array.isArray(snap?.rows)&&snap.rows.length<=50000&&Array.isArray(snap.categories)&&snap.categories.every(c=>Number.isInteger(c.id)&&str(c.name))&&snap.typeVars&&Object.values(snap.typeVars).every(validMap))
+       const ids=new Set()
+       for(const x of snap.rows){
+        ok(Number.isSafeInteger(x.id)&&!ids.has(x.id)&&Number.isInteger(x.cid)&&Number.isInteger(x.tid)&&str(x.uid)&&str(x.category)&&validMap(x.vals))
+        ids.add(x.id)
+       }
+       data.snapshot=snap
+       data.publishedAt=new Date().toISOString()
+      }
+      for(const s of b.sets){
+       ok(str(s.name)&&str(s.currency,10)&&str(s.filter)&&Array.isArray(s.ids)&&s.ids.length&&s.ids.every(id=>Number.isInteger(id))&&Array.isArray(s.fields)&&s.fields.length&&Array.isArray(s.rules))
+       for(const f of s.fields)ok(str(f.ref)&&str(f.name)&&str(f.expr)&&str(f.unit)&&['Variable','Component'].includes(f.kind)&&num(Number(f.rate))&&+f.rate>=0&&(!f.code||str(f.code,80)))
+       for(const r of s.rules)ok(str(r.name)&&str(r.left)&&str(r.right)&&str(r.tol)&&['=','!=','>','<','>=','<='].includes(r.op)&&['Error','Warning','Info'].includes(r.severity))
+       if(cmd.op==='rules')ok(s.ids.every(id=>data.snapshot.categories.some(c=>c.id===id)))
+      }
+      data.book=b
+     }
+     data.event={op:cmd.op,at:new Date().toISOString(),who}
+     check(Buffer.byteLength(JSON.stringify(data))<20000000,'Select fewer categories.',413)
+     await db.query('INSERT INTO bimchat_archive.quantity_versions(project_id,model,revision,data) VALUES($1,$2,$3,$4)',[...params,++revision,data])
+     rights.version=revision
+    }
+    const history=(await db.query("SELECT revision,data->'event' AS event FROM bimchat_archive.quantity_versions WHERE project_id=$1 AND model=$2 ORDER BY revision DESC LIMIT 100",params)).rows
+    out={models,model,revision,history,...data}
+   }
+   if(!scoped)await db.query('COMMIT')
+  }catch(e){
+   if(db&&!scoped)await db.query('ROLLBACK').catch(()=>{})
+   return res.status(e.status||409).json({error:e.status?e.message:'Could not access quantity data. Refresh and retry.'})
+  }finally{if(db&&!scoped)db.release()}
+  res.set('Cache-Control','no-store').json(out)
+ }
+ app.get(url,auth,handle);app.post(url,auth,handle)
 }
 function warningRoutes({app,pool,writePool,auth}){
  const url='/projects/:id/team-access/warnings'

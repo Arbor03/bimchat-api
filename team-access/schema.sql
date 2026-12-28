@@ -69,3 +69,9 @@ CREATE TABLE IF NOT EXISTS bimchat_archive.warning_scans (
  model integer NOT NULL REFERENCES public.revit_files(id) ON DELETE CASCADE,
  revision integer NOT NULL, data jsonb NOT NULL, PRIMARY KEY(project_id,model,revision)
 );
+
+CREATE TABLE IF NOT EXISTS bimchat_archive.quantity_versions (
+ project_id integer NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
+ model integer NOT NULL REFERENCES public.revit_files(id) ON DELETE CASCADE,
+ revision integer NOT NULL, data jsonb NOT NULL, PRIMARY KEY(project_id,model,revision)
+);

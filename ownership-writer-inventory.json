@@ -325,7 +325,7 @@
   },
   {
     "path": "team-access/routes.cjs",
-    "sha256": "7632B04693C1080DB0A87EEB76CF0561D9A48E233DCCFD3DCD05F8CF7B3D3F20"
+    "sha256": "5BA4DE59A50ED313506FB5EF1568D31B470A9764201885C3428935D41DBC4824"
   },
   {
     "path": "team-access/policy.cjs",
@@ -333,7 +333,7 @@
   },
   {
     "path": "team-access/schema.sql",
-    "sha256": "47AEEA1FAE17CEF7EE4AD3212CCFCB1ADCE200E4A4DA861382AC9633A96CDAD0"
+    "sha256": "3F72483319879F281B701ADF314B2E517E608C68D564C3435B70950F3A0590CB"
   },
   {
     "path": "team-access/migrate.cjs",
