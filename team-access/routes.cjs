@@ -177,11 +177,35 @@ function mount({app,pool,auth,writePool=null,store}){
      ok(label(name)&&date(start)&&date(end)&&start<=end&&Date.parse(end)-Date.parse(start)<=365*86400000&&amount(hours)&&amount(rate))
      return {name,start,end,hours,rate}
     }).sort((a,b)=>a.start.localeCompare(b.start))}
+    if(Object.hasOwn(req.body,'information')){
+     const input=req.body.information
+     const valid=v=>check(v,'Check Psets, GUIDs, scopes and requirement labels.',400)
+     valid(Array.isArray(input)&&input.length<=1000)
+     const names=new Map(),guids=new Map(),keys=new Set()
+     const cell=v=>typeof v==='string'&&v.length<=500&&!/[\x00-\x1f]/.test(v)
+     config.information=input.map(x=>{
+      valid(x&&Array.isArray(x.fields)&&x.fields.length===11&&x.fields.every(cell))
+      const fields=x.fields.map(v=>v.trim())
+      const [pset,name,type,scope,categories,entities,property,required,,,guid]=fields
+      valid(pset&&name&&property&&['Yes','No'].includes(required)&&['Type','Instance'].includes(scope))
+      valid(['Text','Integer','Yes/No','Number','Length','Area','Volume'].includes(type))
+      valid(entities.split(/[,;]/).every(v=>/^Ifc[a-z0-9]+$/i.test(v.trim()))&&categories.split(/[,;]/).every(v=>v.trim()))
+      valid([x.phase,x.discipline,x.prefix].every(v=>cell(v)&&v.length<=100)&&['Error','Warning'].includes(x.severity))
+      valid(!guid||/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(guid)&&!/^0+$/.test(guid.replaceAll('-','')))
+      const def=JSON.stringify([type,scope,categories,fields[9],guid]).toLowerCase(),n=name.toLowerCase()
+      valid(!names.has(n)||names.get(n)===def);names.set(n,def)
+      if(guid){valid(!guids.has(guid.toLowerCase())||guids.get(guid.toLowerCase())===n);guids.set(guid.toLowerCase(),n)}
+      const key=JSON.stringify([pset,property,x.phase.trim(),x.discipline.trim()]).toLowerCase()
+      valid(!keys.has(key));keys.add(key)
+      return {fields,phase:x.phase.trim(),discipline:x.discipline.trim(),prefix:x.prefix,severity:x.severity}
+     })
+    }
     ok(config.phases.every((x,i,a)=>!i||x.start>a[i-1].end))
     }
     await db.query('INSERT INTO bimchat_archive.project_controls(project_id,revision,config) VALUES($1,$2,$3) ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision,config=excluded.config',[id,++revision,config])
    }
    result={revision,admin,rules:config.rules,...(admin?{phases:config.phases,currency:config.currency}:{})}
+   if(req.query?.information==='1')result.information=config.information||[]
    if(req.query?.planning==='1'){
     const schedule=config.schedule||[]
     result.schedule=admin?schedule:schedule.map(({key,title,start,end,kind,after})=>({key,title,start,end,kind,after}))
