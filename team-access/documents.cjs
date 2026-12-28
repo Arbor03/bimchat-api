@@ -171,18 +171,19 @@ module.exports=function mountRegister({app,pool,writePool,auth,load,store}){
       if(m.visibility!=='Personal')item.history.push(event(cmd.op+' · v'+pub.version))
      }else if(cmd.op==='issue'){
       const label=clean(cmd.label,24,true).toUpperCase(),purpose=clean(cmd.purpose,140,true)
-      check(manage&&item.status==='Reviewed'&&pdf&&cmd.version===pub.version&&cmd.sum===pdf.sum&&item.kind==='Sheet'&&pub.code===item.code)
+      check(manage&&item.status==='Reviewed'&&pdf&&cmd.version===pub.version&&cmd.sum===pdf.sum&&(item.kind==='Sheet'||(item.kind==='Report'&&item.estimate))&&pub.code===item.code)
       check(pub.stamp===label)
       check(item.reviewedRun===pub.run&&!marks.some(m=>m.version===pub.version&&m.visibility!=='Personal'&&m.blocking===true&&!m.resolved))
       check(/^[A-Z0-9][A-Z0-9._-]*$/.test(label)&&!issues.some(r=>r.label===label||r.version===pub.version))
-      if(batch){model??=item.binding.model;check(item.binding.model===model)}
-      const released={...event('Issued',purpose),at:stamp,packId,stamp:pub.stamp,label,code:item.code,title:item.title,model:item.binding.model,uid:item.binding.uid,version:pub.version,run:pub.run,reviewer:item.reviewer,entries:pub.entries}
+      if(batch){model??=item.binding?.model??'estimates';check((item.binding?.model??'estimates')===model)}
+      const released={...event('Issued',purpose),at:stamp,packId,stamp:pub.stamp,label,code:item.code,title:item.title,model:item.binding?.model??null,uid:item.binding?.uid??item.estimate,version:pub.version,run:pub.run,reviewer:item.reviewer,entries:pub.entries}
       item.issues=[...issues,released];item.status='Issued'
       item.history.push(event('Issued '+label+' · v'+pub.version,purpose))
      }else if(cmd.op==='edit'){
       check(manage&&['Planned','In progress','Changes requested'].includes(item.status))
       const next=fields(cmd.item,p,item.folder)
       check(!item.binding||next.kind==='Sheet')
+      check(!item.estimate||(next.kind==='Report'&&next.code===item.code))
       const diff=Object.keys(next).filter(k=>next[k]!==item[k]).map(k=>k+': '+(item[k]||'—')+' → '+(next[k]||'—'))
       check(diff.length)
       Object.assign(item,next)

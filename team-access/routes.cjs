@@ -109,6 +109,7 @@ function mount({app,pool,auth,writePool=null,store}){
  })
  warningRoutes({app,pool,writePool,auth})
  quantityRoutes({app,pool,writePool,auth})
+ estimateRoutes({app,pool,writePool,auth,store})
  timeRoutes({app,pool,writePool,auth})
  require('./documents.cjs')({app,pool,writePool,auth,load,store})
  const path='/projects/:id/team-access'
@@ -124,6 +125,99 @@ function mount({app,pool,auth,writePool=null,store}){
  })
  app.get(path,auth,handle);app.post(path,auth,handle)
 }
+function estimateRoutes({app,pool,writePool,auth,store}){
+ const path='/projects/:id/team-access/estimates'
+ const uuid=require('node:crypto').randomUUID
+ async function handle(req,res){
+  const project=Number(req.params.id),who=norm(req.user.email),cmd=req.method==='POST'?req.body:null
+  const scoped=cmd&&writePool
+  let db,out
+  try{
+   check(Number.isSafeInteger(project)&&project>0&&who)
+   db=scoped||await pool.connect()
+   if(!scoped)await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
+   if(cmd)await db.query('SELECT pg_advisory_xact_lock(193729,$1)',[project])
+   const p=await load(db,project),member=p.members.find(m=>m.email===who)
+   check(member&&policy.allowed(p,who,'@root','view'))
+   const manage=policy.allowed(p,who,'@root','manage'),download=policy.allowed(p,who,'@root','download')
+   const org=(await db.query('SELECT org_id FROM bimchat_archive.project_org WHERE project_id=$1',[project])).rows[0]?.org_id
+   const scope=org?'org:'+org:'project:'+project
+   const templateAdmin=manage&&(!org||member.owner)
+   const ok=x=>check(x,'Invalid estimate',400)
+   const valid=(x,n)=>typeof x==='string'&&x.length<=n&&!/[\x00-\x1f]/.test(x)
+   const style=o=>ok(o&&Array.isArray(o.columns)&&o.columns.every(k=>valid(k,30))&&Number.isInteger(o.decimals)&&o.decimals>=0&&o.decimals<=6&&Number.isInteger(o.font)&&o.font>=7&&o.font<=14&&typeof o==='object'&&JSON.stringify(o).length<780000&&(!o.logo||/^data:image\/(png|jpeg);base64,[a-zA-Z0-9+/=]+$/.test(o.logo))&&['A3','A4'].includes(o.paper)&&['portrait','landscape'].includes(o.orientation)&&/^#[0-9a-f]{6}$/i.test(o.color))
+   let id=cmd?.id||req.query.id||null,notice=''
+   if(id)ok(typeof id==='string'&&/^[a-f0-9-]{36}$/i.test(id))
+   const stamp={by:who,at:new Date().toISOString()}
+   if(cmd){
+    check(manage)
+    if(cmd.op==='template'){
+     check(templateAdmin)
+     ok(valid(cmd.name,60)&&cmd.name.trim())
+     style(cmd.settings)
+     await db.query('INSERT INTO bimchat_archive.report_templates(scope,name,settings) VALUES($1,$2,$3) ON CONFLICT(scope,name) DO UPDATE SET settings=excluded.settings',[scope,cmd.name.trim(),cmd.settings])
+     notice='Template saved'
+    }else{
+     const latest=id?(await db.query('SELECT revision,data FROM bimchat_archive.estimate_versions WHERE project_id=$1 AND estimate=$2 ORDER BY revision DESC LIMIT 1',[project,id])).rows[0]:null
+     check((!id||latest)&&cmd.revision===(latest?.revision||0),'Estimate changed. Reload first.',409)
+     if(cmd.op==='save'){
+      const b=cmd.estimate
+      ok(b&&valid(b.name,160)&&b.name.trim()&&/^[A-Z]{3}$/.test(b.currency)&&Array.isArray(b.rows)&&b.rows.length<=3000&&JSON.stringify(b).length<4000000)
+      style(b.settings)
+      const seen=new Set()
+      for(const r of b.rows){
+       ok(['Chapter','Manual','Model','Calculated','Lump sum','Percentage','Composite'].includes(r.kind)&&valid(r.name,400)&&r.name.trim()&&valid(r.code,60)&&valid(r.unit,30)&&/^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(r.ref)&&!seen.has(r.ref))
+       seen.add(r.ref)
+       ok(Number.isFinite(+r.rate)&&Number.isFinite(+r.qty)&&valid(r.expr,400)&&Array.isArray(r.parts)&&r.parts.every(x=>valid(x.name,140)&&valid(x.unit,30)&&Number.isFinite(+x.qty)&&Number.isFinite(+x.rate)))
+       if(r.kind==='Model'){
+        const a=r.source;ok(a&&Number.isInteger(a.model)&&Number.isInteger(a.version)&&valid(a.schedule,160)&&valid(a.ref,100))
+        check(member.admin&&(await db.query('SELECT 1 FROM bimchat_archive.quantity_versions WHERE project_id=$1 AND model=$2 AND revision=$3',[project,a.model,a.version])).rows.length===1)
+       }
+      }
+      id=id||uuid()
+      await db.query('INSERT INTO bimchat_archive.estimate_versions(project_id,estimate,revision,data) VALUES($1,$2,$3,$4)',[project,id,cmd.revision+1,{...stamp,estimate:b}])
+      notice='Estimate saved'
+     }else{
+      check(cmd.op==='publish'&&latest&&download)
+      const b=latest.data.estimate,code=cmd.code?.trim()?.toUpperCase(),label='R'+latest.revision
+      ok(/^[A-Z0-9][A-Z0-9_.-]{0,49}$/.test(code||'')&&typeof cmd.pdf==='string'&&cmd.pdf.length<16000000)
+      const bytes=Buffer.from(cmd.pdf,'base64'),sum=createHash('sha256').update(bytes).digest('hex')
+      ok(bytes.toString('ascii',0,5)==='%PDF-'&&bytes.toString('base64')===cmd.pdf)
+      const old=(await db.query('SELECT data FROM bimchat_archive.documents WHERE project_id=$1 AND code=$2',[project,code])).rows[0]?.data
+      check(!old||(old.estimate===id&&old.kind==='Report'&&old.folder==='@root'&&old.code===code&&['In progress','Changes requested'].includes(old.status)),'Code in use or review locked.',409)
+      const event={at:stamp.at,email:who,action:'Published estimate '+label,note:b.name}
+      const d=old||{id:uuid(),estimate:id,code,folder:'@root',kind:'Report',pack:'Cost',discipline:'Cost',due:'',assignee:who,reviewer:'',links:[],history:[],revision:0,publications:[]}
+      check(!d.publications.some(v=>v.stamp===label),'This version is already published.',409)
+      d.status='In progress';d.title=b.name;d.revision++;d.history.push(event)
+      d.publications.push({...event,version:d.publications.length+1,run:sum,code,title:b.name,stamp:label,entries:[{sum,ext:'pdf',name:code+'-'+label+'.pdf',size:bytes.length}]})
+      await store.put('documentation-v1/'+project+'/'+sum,bytes)
+      if(old)await db.query('UPDATE bimchat_archive.documents SET data=$3 WHERE project_id=$1 AND id=$2',[project,d.id,d])
+      else await db.query('INSERT INTO bimchat_archive.documents(project_id,id,code,data) VALUES($1,$2,$3,$4)',[project,d.id,code,d])
+      notice=code+' '+label+' published to Documentation for review'
+     }
+    }
+   }
+   const list=(await db.query("SELECT DISTINCT ON (estimate) estimate AS id,revision,data->'estimate'->>'name' AS name FROM bimchat_archive.estimate_versions WHERE project_id=$1 ORDER BY estimate,revision DESC",[project])).rows
+   id=id||list[0]?.id
+   const latest=list.find(x=>x.id===id)
+   check(!id||latest)
+   const revision=Number(!cmd&&req.query.version||latest?.revision||0)
+   const selected=id?(await db.query('SELECT data FROM bimchat_archive.estimate_versions WHERE project_id=$1 AND estimate=$2 AND revision=$3',[project,id,revision])).rows[0]?.data:null
+   check(!id||selected)
+   const versions=id?(await db.query("SELECT revision,data->>'at' AS at,data->>'by' AS author FROM bimchat_archive.estimate_versions WHERE project_id=$1 AND estimate=$2 ORDER BY revision DESC",[project,id])).rows:[]
+   const templates=(await db.query('SELECT name,settings FROM bimchat_archive.report_templates WHERE scope=$1 ORDER BY name',[scope])).rows
+   out={id,revision,estimate:selected?.estimate,list,versions,templates,manage,download,templateAdmin,admin:member.admin,company:!!org,project:p.name,notice}
+   if(!scoped)await db.query('COMMIT')
+  }catch(e){
+   if(db&&!scoped)await db.query('ROLLBACK').catch(()=>{})
+   return res.status(e.status||409).json({error:e.status?e.message:'Estimate unavailable.'})
+  }finally{if(db&&!scoped)db.release()}
+  if(!scoped)res.set('Cache-Control','no-store')
+  res.json(out)
+ }
+ app.get(path,auth,handle);app.post(path,auth,handle)
+}
+
 function quantityRoutes({app,pool,writePool,auth}){
  const url='/projects/:id/team-access/quantities'
  async function handle(req,res){
