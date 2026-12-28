@@ -295,14 +295,49 @@ function issueRoutes({app,pool,writePool,auth}){
      check(issue)
      check(issue.revision===cmd.revision,'Issue changed. Refresh the list.',409)
      const target=issue.pair.find(a=>a.file===issue.target)
-     if(cmd.op==='viewpoint'){
+     if(['transfer','progress','close'].includes(cmd.op)){
+      check(issue.pair.every(a=>can(a,'review'))&&!issue.accepted&&issue.management!=='Closed','Review permission and an open issue required.',403)
+      note=clean(cmd.note,300)
+      const task=(await db.query('SELECT status,assignee FROM tasks WHERE id=$1 AND file_id=$2 AND project_name=$3 FOR UPDATE',[issue.task,issue.target,p.name])).rows[0]
+      check(task&&task.status!=='Closed','Open the linked task first.',409)
+      const body={}
+      if(cmd.op==='transfer'){
+       const dest=byId.get(cmd.model)
+       check(dest&&can({file:dest.id},'edit')&&can(target,'manage'))
+       const discipline=clean(cmd.discipline,80)
+       const assignee=norm(cmd.assignee)
+       if(assignee){
+        check(p.members.some(m=>m.email===assignee)&&[...issue.pair,{file:dest.id}].every(a=>can(a,'view',assignee)))
+        body.assignee=assignee
+       }
+       const previous=issue.owner?.model||issue.target
+       issue.owner={from:previous,model:dest.id,discipline,assignee:assignee||null}
+       issue.management='Transferred'
+       action='Transferred to #'+dest.id+' · '+discipline+' · '+(assignee||'Team')
+      }else if(cmd.op==='close'){
+       check(issue.geometry?.status==='Resolved','Only verified resolutions can be closed.',409)
+       for(const [j,a] of issue.pair.entries()){
+        const latest=await db.query('SELECT max(version) AS version FROM viewer_versions WHERE file_id=$1',[a.file])
+        check(Number(latest.rows[0].version)===issue.geometry.versions[j],'A new version is awaiting verification.',409)
+       }
+       issue.management='Closed';issue.closedByReview=true;body.status='Closed';action='Closed'
+      }else{
+       issue.management='In Progress';body.status='InProgress';action='In Progress'
+      }
+      await require('./gate.cjs').guard(db,{method:'PUT',route:{path:'/tasks/:id'},params:{id:issue.task},user:{email:who},body})
+      if(body.assignee)await db.query('UPDATE tasks SET assignee=$1 WHERE id=$2',[body.assignee,issue.task])
+      if(body.status)await db.query('UPDATE tasks SET status=$1 WHERE id=$2',[body.status,issue.task])
+     }else if(cmd.op==='viewpoint'){
       check(can(target,'edit'))
       issue.camera=camera(cmd.camera);action='Updated viewpoint'
      }else{
       ok(['accept','reopen'].includes(cmd.op))
       check(issue.pair.every(a=>can(a,'review')))
       const accept=cmd.op==='accept'
-      check(issue.accepted!==accept,'Already updated',409)
+      check(accept?!issue.accepted&&issue.management!=='Closed':issue.accepted||issue.management==='Closed','Already updated',409)
+      issue.management=accept?'Approved':'Open'
+      if(accept)issue.approvedVolume=issue.geometry?.volume??issue.volume
+      if(issue.geometry)issue.geometry.review=false
       note=clean(cmd.note,300)
       issue.accepted=accept;action=accept?'Accepted':'Reopened'
       const current=(await db.query('SELECT status FROM tasks WHERE id=$1 AND file_id=$2 AND project_name=$3 FOR UPDATE',[issue.task,issue.target,p.name])).rows[0]
@@ -313,15 +348,18 @@ function issueRoutes({app,pool,writePool,auth}){
       }
      }
     }
-    issue.history.push({at:now,by:who,action,note})
+    issue.history.push({at:now,by:who,action,note,owner:issue.owner,versions:issue.geometry?.versions||issue.pair.map(x=>x.version)})
     issue.revision++
     changed=issue.id
     await db.query('INSERT INTO bimchat_archive.clash_issues(project_id,issue_key,data) VALUES($1,$2,$3) ON CONFLICT(project_id,issue_key) DO UPDATE SET data=excluded.data,updated_at=now()',[project,issue.key,issue])
    }
    const tasks=new Map((await db.query('SELECT id,assignee,status,file_id FROM tasks WHERE project_name=$1',[p.name])).rows.map(t=>[t.id,t]))
-   out={changed,models:models.map(m=>({id:m.id,name:m.name,edit:m.publish,review:m.review,members:p.members.filter(x=>can({file:m.id},'view',x.email)).map(x=>x.email)})),issues:issues.map(i=>{
+   out={registerVersion:1,changed,models:models.map(m=>({id:m.id,name:m.name,edit:m.publish,manage:m.manage,review:m.review,members:p.members.filter(x=>can({file:m.id},'view',x.email)).map(x=>x.email)})),issues:issues.map(i=>{
     const t=tasks.get(i.task)
-    return {...i,taskStatus:t?.file_id===i.target?t.status:'Missing task',assignee:t?.file_id===i.target?t.assignee:null}
+    const visibleOwner=o=>!o||byId.has(o.model)
+    const safeOwner=o=>o&&byId.has(o.from)?o:o?{...o,from:null}:null
+    const history=i.history.map(h=>visibleOwner(h.owner)?{...h,owner:safeOwner(h.owner)}:{at:h.at,by:h.by,action:'Restricted assignment',note:''})
+    return {...i,history,owner:visibleOwner(i.owner)?safeOwner(i.owner):null,management:i.accepted?'Approved':i.management||'Open',geometry:i.geometry||{status:'Present',volume:i.volume,versions:i.pair.map(a=>a.version)},taskStatus:t?.file_id===i.target?t.status:'Missing task',assignee:t?.file_id===i.target?t.assignee:null}
    })}
    if(!scoped)await db.query('COMMIT')
   }catch(e){

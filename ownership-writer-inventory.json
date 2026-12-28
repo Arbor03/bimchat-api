@@ -61,7 +61,7 @@
   },
   {
     "path": "index.js",
-    "sha256": "65CC00CB99CA2B8902942382BCE3D1505F54E97765CEA5E133489DDD7DAA62C5"
+    "sha256": "E5CA7E7BE20A0EDC5051776238174630F5F9170A7054580519DDCEF5A9964D08"
   },
   {
     "path": "product-baseline-binding.cjs",
@@ -325,7 +325,7 @@
   },
   {
     "path": "team-access/routes.cjs",
-    "sha256": "4DE0954AD7EABBACE18C2E0A2F0668CF23C1691F7AFD5372D8C349A083C5702C"
+    "sha256": "AD75BDD24B88B88F34ADDA15162AC3E6EAB4DC459D2E205154A7CF2943BC8DDE"
   },
   {
     "path": "team-access/policy.cjs",
@@ -350,5 +350,17 @@
   {
     "path": "team-access/versions.cjs",
     "sha256": "5BAB80C14BCF497CF2E0FD4E0ABF24DD2036CAAFCEBC3FA9DA431557F9AE40C9"
+  },
+  {
+    "path": "team-access/issue-engine.mjs",
+    "sha256": "A24B6F814F0BFD30800AEE06BF7FCFD97FCE21AB1C4176F6258275373DA6F2A5"
+  },
+  {
+    "path": "team-access/issue-history.cjs",
+    "sha256": "E308AFBCFA4765B81CFB597D1E049A300ED14CF48E62F4E5C594144B9A69431A"
+  },
+  {
+    "path": "team-access/issue-worker.mjs",
+    "sha256": "A81813CBCCC16F4B91BFA126D7A13B79901AE65FD2828A2EB076950D4F04559D"
   }
 ]

@@ -1521,6 +1521,7 @@ app.put('/revit-files/:id/folder', authenticateToken, async (req, res) => {
 });
 
 const versions = require('./team-access/versions.cjs');
+let refreshRegister
 const historyEnabled = process.env.BIMCHAT_TEAM_ACCESS==='1';
 app.get('/web-export/:fileId/versions', authenticateToken, async (req,res)=>{
     if(!historyEnabled)return res.sendStatus(404);
@@ -1634,6 +1635,7 @@ app.post('/web-export/:fileId/confirm', authenticateToken, async (req, res) => {
             const save=db=>versions.publish(db,fileId,r2Key,Array.isArray(mapping)?mapping:[],req.user.email,
                 (id,key)=>runCoordinatedFragConversion(id,key,db));
             const saved=ownershipEnabled ? await save(pool) : await require('./scoped-api-v11/coordinator.cjs').transaction(rawPool,save);
+            if(refreshRegister)res.once('finish',()=>setImmediate(refreshRegister))
             return res.json({success:true,count:saved.mapped,version:saved.version,viewerReady:true});
         }
         if (r2Key) {
@@ -2325,6 +2327,12 @@ app.delete('/attachments/:id', authenticateToken, async (req, res) => {
 const PORT = process.env.PORT || 3000;
 const listen = () => app.listen(PORT, async () => {
     await initDB();
+    if(historyEnabled)refreshRegister=require('./team-access/issue-history.cjs').start(rawPool,async Key=>{
+        if(!/^web-ifc\/file-\d+\/[a-f0-9-]{36}\/model\.ifc$/.test(Key))throw Error('Unexpected IFC source')
+        const obj=await b2Client.send(new GetObjectCommand({Bucket:process.env.B2_BUCKET_NAME,Key}),{abortSignal:AbortSignal.timeout(60000)})
+        if(!obj.ContentLength||obj.ContentLength>134217728){obj.Body.destroy();throw Error('IFC size limit')}
+        return obj.Body.transformToByteArray()
+    })
     console.log(`BIM Chat API running on port ${PORT}`);
 });
 
