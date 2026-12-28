@@ -107,6 +107,7 @@ function mount({app,pool,auth,writePool=null,store}){
   }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});res.status(e.status||409).json({error:'Invitation unavailable'})}
   finally{if(c)c.release()}
  })
+ require('./workspace.cjs').mount({app,pool,auth,load})
  warningRoutes({app,pool,writePool,auth})
  issueRoutes({app,pool,writePool,auth})
  quantityRoutes({app,pool,writePool,auth})

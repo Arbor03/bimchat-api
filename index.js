@@ -31,7 +31,10 @@ if (process.env.BIMCHAT_TEAM_ACCESS==='1') require('./team-access/routes.cjs').m
  get:(Key,name)=>getSignedUrl(b2Client,new GetObjectCommand({Bucket:process.env.B2_BUCKET_NAME,Key,ResponseContentDisposition:"attachment; filename*=UTF-8''"+encodeURIComponent(name).replace(/['()*]/g,x=>'%'+x.charCodeAt(0).toString(16))}),{expiresIn:120})
 }});
 const catalogNotifications = require('./product-catalog-notifications.cjs')({pool:rawPool});
-require('./archive-folders/routes.cjs')({app,pool:rawPool,auth:authenticateToken,enabled:process.env.BIMCHAT_ARCHIVE_FOLDERS==='1',ownershipEnabled});
+require('./archive-folders/routes.cjs')({app,pool:rawPool,auth:authenticateToken,store:{
+ put:(Key,Body)=>b2Client.send(new PutObjectCommand({Bucket:process.env.B2_BUCKET_NAME,Key,Body,ContentType:'application/octet-stream'})),
+ read:async Key=>(await b2Client.send(new GetObjectCommand({Bucket:process.env.B2_BUCKET_NAME,Key}))).Body.transformToByteArray()
+},enabled:process.env.BIMCHAT_ARCHIVE_FOLDERS==='1',ownershipEnabled});
 app.use(catalogNotifications.middleware);
 catalogNotifications.mount(app,authenticateToken);
 

@@ -27,7 +27,7 @@ async function snapshot(c, project, email, importPaths = true) {
   const role = await member(c, project, email);
   await c.query('INSERT INTO bimchat_archive.projects(project_id) VALUES($1) ON CONFLICT DO NOTHING', [project]);
   const state = (await c.query('SELECT * FROM bimchat_archive.projects WHERE project_id=$1 FOR UPDATE', [project])).rows[0];
-  const files = (await c.query('SELECT id,relative_path,file_name,current_version,file_size,last_modified FROM cloud_files WHERE project_id=$1 ORDER BY id', [project])).rows;
+  const files = (await c.query('SELECT id,relative_path,file_name,current_version,file_size,last_modified,b2_key FROM cloud_files WHERE project_id=$1 ORDER BY id', [project])).rows;
   const folders = state.folders;
   let changed = false;
   const linkedFolders=(await c.query('SELECT id,parent_id,name FROM project_folders WHERE project_id=$1',[project])).rows;
@@ -93,10 +93,10 @@ module.exports=function archiveService({pool}) {
   async function list(project,email) { return locked(pool,project,email,async(c,s)=>{
     const members=(await c.query('SELECT user_email AS email,role FROM project_members WHERE project_id=$1 ORDER BY user_email',[s.project])).rows;
     const devices=(await c.query(`SELECT d.id,d.name,d.protocol,d.last_seen,dp.revision,dp.preferences,dp.applied_token,dp.status FROM bimchat_archive.devices d JOIN bimchat_archive.device_projects dp ON dp.device_id=d.id AND dp.project_id=$1 WHERE d.user_email=$2 AND NOT d.revoked ORDER BY d.name`,[s.project,email])).rows;
-    const ready=writesEnabled();
+    const ready=writesEnabled(),pilot=await require("./library.cjs").eligible(c,s);
     return {rootCapabilities:{create:ready&&s.role==='BIM Manager',reason:ready?undefined:'Drive update is being activated.'},members:s.role==='BIM Manager'?members:[],folders:visibleFolders(s).map(folder=>{
       const protectedFlag=protectedFolder(s,folder),ownAccess=effective(s.folders,pathKey(folder.path),email,s.role);
-      return {...folder,grants:s.role==='BIM Manager'?folder.grants:[],version:s.state.revision,protected:protectedFlag,syncPolicy:s.policy.folderPolicy(folder.id),capabilities:{create:ready&&s.role==='BIM Manager'&&!protectedFlag,rename:ready&&s.role==='BIM Manager'&&!protectedFlag,delete:ready&&s.role==='BIM Manager'&&!protectedFlag,share:ready&&s.role==='BIM Manager'&&!protectedFlag,availability:ready&&ownAccess!=='none',reason:ready?undefined:'Drive update is being activated.'},devices:devices.map(d=>{
+      return {...folder,grants:s.role==='BIM Manager'?folder.grants:[],version:s.state.revision,protected:protectedFlag,syncPolicy:s.policy.folderPolicy(folder.id),capabilities:{create:ready&&s.role==='BIM Manager'&&!protectedFlag,rename:ready&&s.role==='BIM Manager'&&!protectedFlag,delete:ready&&s.role==='BIM Manager'&&!protectedFlag,share:ready&&s.role==='BIM Manager'&&!protectedFlag,availability:(ready||pilot&&below('drive documents',pathKey(folder.path)))&&ownAccess!=='none',reason:ready?undefined:'Drive update is being activated.'},devices:devices.map(d=>{
         const token=planToken(s,d),prefs=d.preferences||[];
         const local=prefs.map(p=>({...p,folder:s.folders.find(f=>f.id===String(p.folderId))})).filter(p=>p.folder&&below(pathKey(p.folder.path),pathKey(folder.path))).sort((a,b)=>b.folder.path.length-a.folder.path.length)[0];
         return {id:d.id,name:d.name,protocol:d.protocol,revision:d.revision,mode:s.policy.folderPolicy(folder.id)==='always-local'?'local':local?.mode||'local',inherited:!!local&&local.folder.id!==folder.id,status:Date.now()-new Date(d.last_seen).getTime()>120000?'offline':d.status==='conflict'?'conflict':d.status==='applied'&&d.applied_token===token?'applied':'pending'};
@@ -142,8 +142,8 @@ module.exports=function archiveService({pool}) {
     folder.grants=input.grants.map(g=>({email:g.email,access:g.access}));folder.restricted=input.restricted;await save(c,s,'access',id);return {path:folder.path};
   });}
   async function preferences(project,email,id,input){return locked(pool,project,email,async(c,s)=>{
-    requireWrites();
-    const folder=folderFrom(s,id,input.folderVersion,false);check(effective(s.folders,pathKey(folder.path),email,s.role)!=='none','FOLDER_ACCESS_DENIED',403);
+    const folder=folderFrom(s,id,input.folderVersion,false);
+    if(!(below('drive documents',pathKey(folder.path))&&await require('./library.cjs').eligible(c,s)))requireWrites();check(effective(s.folders,pathKey(folder.path),email,s.role)!=='none','FOLDER_ACCESS_DENIED',403);
     check(Array.isArray(input.devices)&&input.devices.length>0&&input.devices.length<=50&&new Set(input.devices.map(d=>d.deviceId)).size===input.devices.length,'INVALID_DEVICES',400);
     for(const selected of input.devices){
       check(['local','online-only'].includes(selected.mode),'INVALID_MODE',400);check(selected.mode!=='online-only'||s.policy.folderPolicy(id)!=='always-local','MODEL_MUST_STAY_LOCAL');
@@ -165,7 +165,7 @@ module.exports=function archiveService({pool}) {
     const pref=(await c.query('SELECT * FROM bimchat_archive.device_projects WHERE device_id=$1 AND project_id=$2',[device.id,s.project])).rows[0],token=planToken(s,pref);
     await c.query('UPDATE bimchat_archive.device_projects SET offered_token=$3 WHERE device_id=$1 AND project_id=$2',[device.id,s.project,token]);
     const folders=visibleFolders(s).map(f=>({...f,grants:undefined,restricted:undefined,access:effective(s.folders,pathKey(f.path),s.email,s.role),syncPolicy:s.policy.folderPolicy(f.id)}));
-    return {protocol:1,complete:true,token,folders,retiredPaths:s.state.retired_paths,preferences:pref.preferences,files:s.files.filter(f=>effective(s.folders,pathKey(f.relative_path),s.email,s.role)!=='none').map(f=>({id:f.id,path:f.relative_path,version:f.current_version,size:f.file_size,mode:s.policy.decision(f.relative_path,pref.preferences).mode,required:s.policy.decision(f.relative_path,pref.preferences).reason==='model-required',canWrite:effective(s.folders,pathKey(f.relative_path),s.email,s.role)==='edit'}))};
+    return require("./library.cjs").attach(c,s,{protocol:1,complete:true,token,folders,retiredPaths:s.state.retired_paths,preferences:pref.preferences,files:s.files.filter(f=>effective(s.folders,pathKey(f.relative_path),s.email,s.role)!=='none').map(f=>({id:f.id,path:f.relative_path,version:f.current_version,size:f.file_size,mode:s.policy.decision(f.relative_path,pref.preferences).mode,required:s.policy.decision(f.relative_path,pref.preferences).reason==='model-required',canWrite:effective(s.folders,pathKey(f.relative_path),s.email,s.role)==='edit'}))});
   });}
   async function acknowledge(project,req){return locked(pool,project,req.user.email,async(c,s)=>{
     const device=await deviceAuth(c,req),pref=(await c.query('SELECT * FROM bimchat_archive.device_projects WHERE device_id=$1 AND project_id=$2 FOR UPDATE',[device.id,s.project])).rows[0];
@@ -176,6 +176,7 @@ module.exports=function archiveService({pool}) {
 };
 module.exports.effective=effective;
 module.exports.snapshot=snapshot;
+module.exports.locked=locked;module.exports.save=save;
 module.exports.member=member;
 module.exports.check=check;
 module.exports.hash=hash;

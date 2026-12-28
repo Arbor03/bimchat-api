@@ -6,8 +6,8 @@ const read=name=>JSON.parse(fs.readFileSync(path.join(root,name),'utf8').replace
 const hash=value=>crypto.createHash('sha256').update(value).digest('hex').toUpperCase();
 const canonical=value=>Array.isArray(value)?'['+value.map(canonical).join(',')+']':value&&typeof value==='object'?'{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+canonical(value[k])).join(',')+'}':JSON.stringify(value);
 const manifest=read('release/manifest.json'),release=read('release/production.json'),review=read('ownership-review.json');
-assert.equal(manifest.files.length,121,'Unexpected reviewed runtime inventory');
-assert.equal(new Set(manifest.files.map(file=>file.path)).size,121,'Duplicate runtime inventory entry');
+assert.equal(manifest.files.length,123,'Unexpected reviewed runtime inventory');
+assert.equal(new Set(manifest.files.map(file=>file.path)).size,123,'Duplicate runtime inventory entry');
 for(const file of manifest.files){
  assert(!path.isAbsolute(file.path)&&!file.path.split(/[\\/]/).includes('..'),'Invalid manifest path');
  assert.equal(hash(fs.readFileSync(path.join(root,file.path))),file.sha256,'Unreviewed runtime change: '+file.path);
@@ -18,7 +18,7 @@ assert.equal(release.publicConfiguration.BIMCHAT_OWNERSHIP_WRITER_DIGEST,review.
 const writers=read('ownership-writer-inventory.json');
 assert.equal(hash(canonical(writers)),review.writerInventoryDigest,'Writer inventory digest mismatch');
 const runtimePins=new Map(manifest.files.map(file=>[file.path,file.sha256]));
-for(const path of ['team-access/issue-history.cjs','team-access/issue-engine.mjs','team-access/issue-worker.mjs'])assert(writers.some(x=>x.path===path)&&runtimePins.has(path),'Missing clash register dependency '+path)
+for(const path of ['archive-folders/library.cjs','team-access/workspace.cjs','team-access/issue-history.cjs','team-access/issue-engine.mjs','team-access/issue-worker.mjs'])assert(writers.some(x=>x.path===path)&&runtimePins.has(path),'Missing clash register dependency '+path)
 for(const file of writers)assert.equal(file.sha256,runtimePins.get(file.path),'Writer source mismatch: '+file.path);
 assert.equal(release.publicConfiguration.BIMCHAT_HISTORY_CHECKPOINT_FILE_ID,String(review.fileId),'Checkpoint pilot scope');
 assert.equal(release.driveBuild,manifest.newBuild);
@@ -33,4 +33,4 @@ for(const p of review.participants)assert.equal(p.addinBuild,addins[p.email],'Ad
 if(process.argv.includes('--environment')){
  for(const [key,value] of Object.entries(release.publicConfiguration))assert.equal(process.env[key],value,'Deployment configuration mismatch: '+key);
 }
-console.log('Verified 121 runtime files, writer sources, pilot model, review digest and client build.');
+console.log('Verified 123 runtime files, writer sources, pilot model, review digest and client build.');

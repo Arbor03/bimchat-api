@@ -94,3 +94,23 @@ CREATE TABLE IF NOT EXISTS bimchat_archive.clash_issues(
  issue_key text NOT NULL, data jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now(),
  PRIMARY KEY(project_id,issue_key)
 );
+
+CREATE TABLE IF NOT EXISTS bimchat_archive.drive_library (
+ project_id integer PRIMARY KEY REFERENCES public.projects(id) ON DELETE CASCADE,
+ data jsonb NOT NULL
+);
+-- TEST52. Company membership never creates a project grant or changes org_owners.
+CREATE TABLE IF NOT EXISTS bimchat_archive.companies (
+ id uuid PRIMARY KEY, name text NOT NULL, owner_email text NOT NULL,
+ revision integer NOT NULL DEFAULT 1, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS bimchat_archive.company_people (
+ company uuid NOT NULL REFERENCES bimchat_archive.companies(id) ON DELETE CASCADE,
+ email text NOT NULL, role text NOT NULL CHECK(role IN ('Manager','Member','Guest')),
+ accepted boolean NOT NULL DEFAULT false, expires timestamptz NOT NULL,
+ PRIMARY KEY(company,email)
+);
+CREATE TABLE IF NOT EXISTS bimchat_archive.company_projects (
+ project_id integer PRIMARY KEY REFERENCES public.projects(id) ON DELETE CASCADE,
+ company uuid NOT NULL REFERENCES bimchat_archive.companies(id) ON DELETE CASCADE
+);

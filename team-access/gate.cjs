@@ -19,7 +19,7 @@ async function guard(db,req){
  const one=async(...args)=>{const result=await rows(...args);check(result.length===1,'Unavailable',404);return result[0]}
  const pass=x=>x
  check(email&&typeof route==='string')
- if(route==='/invitations'||route==='/invitations/:project/:invite'||route.startsWith('/projects/:id/team-access')||route.startsWith('/auth/')||route==='/archive/devices/register')return pass
+ if(route==='/workspace/companies'||route==='/workspace/projects/:id'||route==='/invitations'||route==='/invitations/:project/:invite'||route.startsWith('/projects/:id/team-access')||route.startsWith('/auth/')||route==='/archive/devices/register')return pass
  if(route.startsWith('/drive/ownership/')||route==='/drive/catalog/wait')return pass
  if(route==='/projects'){
   if(method==='POST'){
@@ -116,6 +116,9 @@ async function guard(db,req){
    if(b.assignee&&norm(b.assignee)!==norm(t.assignee))check(can(t.file_id,'manage')&&can(t.file_id,'view',b.assignee))
   }
  }
+ const managed=path=>pid===6&&/^drive documents(?:[\\/]|$)/i.test(String(path).normalize('NFC'))
+ if(cloud&&method!=='GET')check(!managed(cloud.relative_path))
+ if(paths&&method!=='GET')check(!paths.some(managed))
  if(paths){for(const path of paths)check(disk(path,'edit'));return pass}
  if(cloud){
   const action=method==='DELETE'?'manage':route.endsWith('download-url')?'download':method==='GET'?'view':'edit'

@@ -1,12 +1,12 @@
 {
-  "utc": "2026-12-28T16:02:38.159Z",
+  "utc": "2026-12-28T17:11:58.960Z",
   "status": "team_access_aed10",
   "oldBuild": "A534B32057308DC1CEBCC3F14B202E63A47449C42AE9F52BBDE95A88E1748BFB",
   "newBuild": "BD3339E57684413F9A51C08B5CAE366DF6D1B66DFC9A4ECD396502AEA0B7C851",
   "oldAddin": "A19F17F7BC69D7AA8EB8429675F292106236926274B57B56EE09941060FB4AD6",
   "newAddin": "FB5D417DAA454A2C38BD8C5436E2E1574BA986B1913193B8BDCE52DB126FCC96",
-  "oldDigest": "B1A82A871D02DB6248B79AE4BB995B859DE57F874E560A1D3B0AFBFC8DD00B41",
-  "newDigest": "9D09EBE6852314CC97DD1E653087DABC4520A134038662F5BAF2C7E482F13358",
+  "oldDigest": "9D09EBE6852314CC97DD1E653087DABC4520A134038662F5BAF2C7E482F13358",
+  "newDigest": "FC91EC1770BF9F25A8C2E83D1E32321B091125C8EA9E6A81C2F19831DBD61B87",
   "driverChanged": false,
   "limits": [
     "Uncertain non-SLOG mutations spanning session expiry still stop for reconciliation; no arbitrary-outage guarantee"
@@ -19,8 +19,8 @@
     },
     {
       "path": "archive-folders/routes.cjs",
-      "sha256": "2B1FF90017876B7040E5B13EADAAF7C52087118041733AE9A79ABF97478E76BF",
-      "bytes": 1614
+      "sha256": "8655E1DD80230F3728B16FE40C390EB08A5E9D528FEE41EEEE9754F456802412",
+      "bytes": 1741
     },
     {
       "path": "archive-folders/schema.sql",
@@ -29,8 +29,8 @@
     },
     {
       "path": "archive-folders/service.cjs",
-      "sha256": "C9F9E25DAD12D5931450A78BC6B1B1038968E53AE98DE10950FD28C8146C98C8",
-      "bytes": 17173
+      "sha256": "26235F082C51D24B71C59B7069151573E4791B34F62F14D386D4DAD5CE209861",
+      "bytes": 17477
     },
     {
       "path": "archive-folders/sync-policy.cjs",
@@ -89,8 +89,8 @@
     },
     {
       "path": "index.js",
-      "sha256": "B912761843600D8143E72551BAC29B835097DF396D69C8E83A10D859D4FEFC0B",
-      "bytes": 99320
+      "sha256": "FD96B7F64286EA0D36E72A320B0146F236A0E8E9D5A41774BBB8E4AE822A1BCB",
+      "bytes": 99599
     },
     {
       "path": "native-readonly-preflight.sql",
@@ -99,13 +99,13 @@
     },
     {
       "path": "ownership-review.json",
-      "sha256": "B8F40DD11A4B40603440AE7F2B5BC90BF7EA3E5CE96529F93F0A7F05B8108B05",
+      "sha256": "757980E90B5DFE21691E8257F4D4BFCE030B57381235FC9328DD92599ACA1C36",
       "bytes": 1039
     },
     {
       "path": "ownership-writer-inventory.json",
-      "sha256": "B987DCC47BD7BF1A010DCD426D5459BEDF76660E49EC2FF3F64B8CCCB208F170",
-      "bytes": 12377
+      "sha256": "C120E6CA4624E0574F1C01E23CB48C06D15D620BBC8D01CFCD32C38C3533A82F",
+      "bytes": 12641
     },
     {
       "path": "package-lock.json",
@@ -564,12 +564,12 @@
     },
     {
       "path": "team-access/gate.cjs",
-      "sha256": "5FC851495FA90188D70CB440F8EDDF5DA6860E08E01C0C1922554701A033669A"
+      "sha256": "0CA11200081F130202A7CB85C0205158A9F9E356D9283D694210FC4AD649F14E"
     },
     {
       "path": "team-access/routes.cjs",
-      "sha256": "1B9F78CE37D0BE106A608B9FD9951DCA06D7730D52D9C63067D729AC90B85568",
-      "bytes": 44941
+      "sha256": "88D411D62837B39C256D16585A1F11D25836F0A5666E7CA48A7DF5681923AC71",
+      "bytes": 49101
     },
     {
       "path": "team-access/policy.cjs",
@@ -577,8 +577,8 @@
     },
     {
       "path": "team-access/schema.sql",
-      "sha256": "8FAC6E98EECC7234F0B18FCA48DE5F8E9C0E2E3C95E1F10E4BDD5AAC7A07D074",
-      "bytes": 5639
+      "sha256": "596B16ED189AA30D2016CB50A8D1D7D968B3A157856BFB1478BD100D91C07336",
+      "bytes": 6659
     },
     {
       "path": "team-access/migrate.cjs",
@@ -610,9 +610,19 @@
       "path": "team-access/issue-worker.mjs",
       "sha256": "A81813CBCCC16F4B91BFA126D7A13B79901AE65FD2828A2EB076950D4F04559D",
       "bytes": 2243
+    },
+    {
+      "path": "team-access/workspace.cjs",
+      "bytes": 9535,
+      "sha256": "C55955CE6EA821F87C674D35C75186241DDB00002AE62D24163EEE456E943627"
+    },
+    {
+      "path": "archive-folders/library.cjs",
+      "bytes": 8285,
+      "sha256": "4E2500CD4F9D787FF355083D0C6F5769FD062641F5A315C0110E25BE46437C03"
     }
   ],
-  "databaseMigration": "team-access/schema.sql (add project_controls)",
+  "databaseMigration": "team-access/schema.sql (add companies, company_people, company_projects)",
   "serverBehaviorChanged": true,
   "clientBehaviorChanged": true,
   "requiredDriverByComputer": {
