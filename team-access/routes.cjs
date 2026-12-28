@@ -108,6 +108,7 @@ function mount({app,pool,auth,writePool=null,store}){
   finally{if(c)c.release()}
  })
  warningRoutes({app,pool,writePool,auth})
+ issueRoutes({app,pool,writePool,auth})
  quantityRoutes({app,pool,writePool,auth})
  estimateRoutes({app,pool,writePool,auth,store})
  timeRoutes({app,pool,writePool,auth})
@@ -218,6 +219,120 @@ function estimateRoutes({app,pool,writePool,auth,store}){
  app.get(path,auth,handle);app.post(path,auth,handle)
 }
 
+function issueRoutes({app,pool,writePool,auth}){
+ const url='/projects/:id/team-access/clash-issues'
+ async function handle(req,res){
+  const project=Number(req.params.id),who=norm(req.user.email),cmd=req.method==='POST'?req.body:null
+  const scoped=cmd&&writePool
+  let db,out
+  try{
+   check(Number.isSafeInteger(project)&&project>0&&who)
+   db=scoped||await pool.connect()
+   if(!scoped)await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
+   if(cmd)await db.query('SELECT pg_advisory_xact_lock(193729,$1)',[project])
+   const p=await load(db,project)
+   check(p.members.some(m=>m.email===who))
+   const folders=(await db.query('SELECT id,parent_id,name FROM project_folders WHERE project_id=$1',[project])).rows
+   const tree=(await db.query('SELECT folders FROM bimchat_archive.projects WHERE project_id=$1',[project])).rows[0]?.folders||[]
+   const list=(await db.query('SELECT id,file_name,folder_id FROM revit_files WHERE project_id=$1 ORDER BY file_name,id',[project])).rows
+   const models=[]
+   for(const m of list){
+    const chain=[],seen=new Set()
+    let n=m.folder_id
+    while(n!=null){
+     const part=folders.find(f=>f.id===n)
+     if(!part||seen.has(n)||/[\\/]/.test(part.name)){chain.length=0;break}
+     seen.add(n);chain.unshift(part.name);n=part.parent_id
+    }
+    const folder=m.folder_id==null?'@root':chain.length&&tree.find(f=>f.path===chain.join('/').normalize('NFC'))?.id
+    if(!folder||!policy.allowed(p,who,folder,'view'))continue
+    models.push({folder,id:m.id,name:m.file_name,publish:policy.allowed(p,who,folder,'edit'),review:policy.allowed(p,who,folder,'review'),manage:policy.allowed(p,who,folder,'manage')})
+   }
+   const byId=new Map(models.map(m=>[m.id,m]))
+   const can=(a,right,email=who)=>byId.has(a.file)&&policy.allowed(p,email,byId.get(a.file).folder,right)
+   const visible=pair=>pair.every(a=>can(a,'view'))
+   const issues=(await db.query('SELECT data FROM bimchat_archive.clash_issues WHERE project_id=$1 ORDER BY updated_at DESC',[project])).rows.map(r=>r.data).filter(i=>visible(i.pair))
+   const uuid=require('node:crypto').randomUUID
+   const now=new Date().toISOString()
+   const ok=x=>check(x,'Invalid issue data',400)
+   const clean=(x,n)=>{ok(typeof x==='string'&&x.trim()&&x.length<=n&&!/[\x00-\x1f]/.test(x));return x.trim()}
+   const camera=o=>{
+    const vector=a=>Array.isArray(a)&&a.length===3&&a.every(v=>Number.isFinite(v)&&Math.abs(v)<1e7)
+    ok(vector(o?.eye)&&vector(o.target)&&Math.hypot(...o.eye.map((v,i)=>v-o.target[i]))>.000001)
+    return {eye:o.eye,target:o.target}
+   }
+   const fingerprint=pair=>hash(pair.map(x=>x.file+'/'+x.guid).sort())
+   let changed=null
+   if(cmd){
+    let issue,action,note=''
+    if(cmd.op==='create'){
+     ok(Array.isArray(cmd.pair)&&cmd.pair.length===2&&cmd.pair[0]?.file!==cmd.pair[1]?.file&&Number.isFinite(cmd.volume)&&cmd.volume>0)
+     const pair=[]
+     for(const a of cmd.pair){
+      ok(Number.isInteger(a?.file)&&Number.isInteger(a.version)&&typeof a.guid==='string'&&/^[A-Za-z0-9_$]{22}$/.test(a.guid))
+      check(can(a,'view'))
+      const ids=(await db.query('SELECT element_id,element_name FROM viewer_elements WHERE file_id=$1 AND version=$2 AND ifc_guid=$3 LIMIT 2',[a.file,a.version,a.guid])).rows
+      check(ids.length===1&&Number(ids[0].element_id)>0,'No unique Revit mapping for this version.',409)
+      pair.push({file:a.file,version:a.version,guid:a.guid,element:Number(ids[0].element_id),name:ids[0].element_name||'Element'})
+     }
+     const key=fingerprint(pair)
+     check(!issues.some(i=>i.key===key),'This pair already has an issue. Refresh the list.',409)
+     const target=pair.find(a=>a.file===cmd.target)
+     ok(target)
+     check(can(target,'edit'))
+     const assignee=norm(cmd.assignee)
+     check(p.members.some(m=>m.email===assignee)&&pair.every(a=>can(a,'view',assignee)))
+     const title=clean(cmd.title,240),priority=cmd.priority||'Normal',task=uuid()
+     ok(['Normal','High','Low'].includes(priority))
+     await require('./gate.cjs').guard(db,{method:'POST',route:{path:'/tasks'},user:{email:who},body:{project_name:p.name,file_id:target.file,assignee}})
+     issue={id:uuid(),key,title,task,volume:cmd.volume,pair,target:target.file,createdBy:who,createdAt:now,camera:camera(cmd.camera),history:[],revision:0,accepted:false}
+     await db.query("INSERT INTO tasks(id,project_name,description,assignee,created_by,element_id,element_name,view_name,status,file_id,priority) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'Open',$9,$10)",[task,p.name,'[3D Issue] '+title,assignee,who,target.element,target.name,'BIMChat_'+task.slice(0,8),target.file,priority])
+     await db.query("INSERT INTO notifications(id,type,message,created_by,task_id,project_name) VALUES ($1,'NewTask',$2,$3,$4,$5)",[uuid(),'New 3D issue · '+title,who,task,p.name])
+     action='Created'
+     issues.unshift(issue)
+    }else{
+     issue=issues.find(i=>i.id===cmd.id)
+     check(issue)
+     check(issue.revision===cmd.revision,'Issue changed. Refresh the list.',409)
+     const target=issue.pair.find(a=>a.file===issue.target)
+     if(cmd.op==='viewpoint'){
+      check(can(target,'edit'))
+      issue.camera=camera(cmd.camera);action='Updated viewpoint'
+     }else{
+      ok(['accept','reopen'].includes(cmd.op))
+      check(issue.pair.every(a=>can(a,'review')))
+      const accept=cmd.op==='accept'
+      check(issue.accepted!==accept,'Already updated',409)
+      note=clean(cmd.note,300)
+      issue.accepted=accept;action=accept?'Accepted':'Reopened'
+      const current=(await db.query('SELECT status FROM tasks WHERE id=$1 AND file_id=$2 AND project_name=$3 FOR UPDATE',[issue.task,issue.target,p.name])).rows[0]
+      if(current&&(accept?current.status!=='Closed':issue.closedByReview&&current.status==='Closed')){
+       await require('./gate.cjs').guard(db,{method:'PUT',route:{path:'/tasks/:id'},params:{id:issue.task},user:{email:who},body:{status:accept?'Closed':'Open'}})
+       await db.query('UPDATE tasks SET status=$1 WHERE id=$2',[accept?'Closed':'Open',issue.task])
+       issue.closedByReview=accept
+      }
+     }
+    }
+    issue.history.push({at:now,by:who,action,note})
+    issue.revision++
+    changed=issue.id
+    await db.query('INSERT INTO bimchat_archive.clash_issues(project_id,issue_key,data) VALUES($1,$2,$3) ON CONFLICT(project_id,issue_key) DO UPDATE SET data=excluded.data,updated_at=now()',[project,issue.key,issue])
+   }
+   const tasks=new Map((await db.query('SELECT id,assignee,status,file_id FROM tasks WHERE project_name=$1',[p.name])).rows.map(t=>[t.id,t]))
+   out={changed,models:models.map(m=>({id:m.id,name:m.name,edit:m.publish,review:m.review,members:p.members.filter(x=>can({file:m.id},'view',x.email)).map(x=>x.email)})),issues:issues.map(i=>{
+    const t=tasks.get(i.task)
+    return {...i,taskStatus:t?.file_id===i.target?t.status:'Missing task',assignee:t?.file_id===i.target?t.assignee:null}
+   })}
+   if(!scoped)await db.query('COMMIT')
+  }catch(e){
+   if(db&&!scoped)await db.query('ROLLBACK').catch(()=>{})
+   return res.status(e.status||409).json({error:e.status?e.message:'Issue unavailable.'})
+  }finally{if(db&&!scoped)db.release()}
+  if(!scoped)res.set('Cache-Control','no-store')
+  res.json(out)
+ }
+ app.get(url,auth,handle);app.post(url,auth,handle)
+}
 function quantityRoutes({app,pool,writePool,auth}){
  const url='/projects/:id/team-access/quantities'
  async function handle(req,res){

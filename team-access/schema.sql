@@ -84,3 +84,9 @@ CREATE TABLE IF NOT EXISTS bimchat_archive.report_templates (
  scope text NOT NULL, name text NOT NULL, settings jsonb NOT NULL,
  PRIMARY KEY(scope,name)
 );
+
+CREATE TABLE IF NOT EXISTS bimchat_archive.clash_issues(
+ project_id integer NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
+ issue_key text NOT NULL, data jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(project_id,issue_key)
+);
